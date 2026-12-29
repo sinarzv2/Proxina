@@ -53,13 +53,31 @@ partial class Proxina {
  if(ips.Any(v=>!ValidIP(v))){ignored++;continue;}
  m["ip"]=ips;
  }
- foreach(string k in new[]{"Port","Network"})if(!String.IsNullOrWhiteSpace(Field(r,k)))m[k.ToLowerInvariant()]=Field(r,k);
+ if(r.ContainsKey("Port")){
+ string ports=Field(r,"Port");
+ if(!ValidPorts(ports)){ignored++;continue;}
+ m["port"]=ports;
+ }
+ string network=Field(r,"Network");
+ if(!String.IsNullOrWhiteSpace(network))m["network"]=network;
  foreach(string k in new[]{"InboundTag","Protocol"})if(ArrayOf(r,k).Length>0)m[Char.ToLowerInvariant(k[0])+k.Substring(1)]=ArrayOf(r,k);
- if(m.ContainsKey("port")&&!Regex.IsMatch((string)m["port"],@"^\d+(-\d+)?(,\d+(-\d+)?)*$")){ignored++;continue;}
  if(m.ContainsKey("network")&&!Regex.IsMatch((string)m["network"],@"^(tcp|udp|tcp,udp|udp,tcp)$")){ignored++;continue;}
  items.Add(m);
  }
  return items.Select(m=>json.Serialize(m)).ToArray();
+ }
+ static bool ValidPorts(string ports){
+ if(ports==null)return false;
+ foreach(string part in ports.Split(',')){
+ var bounds=part.Split('-');
+ int first,last;
+ if(bounds.Length>2||!ValidPort(bounds[0],out first))return false;
+ if(bounds.Length==2&&(!ValidPort(bounds[1],out last)||last<first))return false;
+ }
+ return true;
+ }
+ static bool ValidPort(string value,out int port){
+ return Int32.TryParse(value,out port)&&port>=1&&port<=65535&&value.All(c=>c>='0'&&c<='9');
  }
  static bool ValidIP(string v){
  var parts=v.Split('/'); System.Net.IPAddress ip;int n;

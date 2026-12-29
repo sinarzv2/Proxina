@@ -53,6 +53,29 @@ assert.equal(db.prepare('UPDATE RoutingItem SET Remarks=? WHERE Id=? AND IsActiv
 once()
 files.forEach(({f},i)=>assert.deepEqual(fs.readFileSync(f),before[i],f))
 console.log('PASS active routing profile rename preserves fixture bytes')
+const originalXrayRules=JSON.parse(x).routing.rules
+const xrayFiles=files.filter(({k})=>k===2).map(({f})=>f)
+const checkXrayRules=(paths,managed)=>{
+  for(const f of paths){
+    const rules=JSON.parse(fs.readFileSync(f,'utf8')).routing.rules
+    assert.deepEqual(rules,[...managed,...originalXrayRules],f)
+  }
+}
+const acceptedPorts=['1','65535','80,443','100-200','443-443','1-65535,80']
+const rejectedPorts=['0','65536','80-10','0-80','80-65536','80,,443',',80','80,','80,0','80-','-80','1-2-3','2147483648','',' ','+80','80\n','80\0',80,null]
+const portRule=(port,index)=>({Domain:[`domain:port-${index}.example.org`],Port:port,OutboundTag:'direct',Enabled:true})
+setActiveRules([...originalRules,...[...acceptedPorts,...rejectedPorts].map(portRule)])
+once()
+const portXrayRules=acceptedPorts.map((port,index)=>({
+  type:'field',ruleTag:`Proxina.v2.${managedXrayRules.length+index}`,outboundTag:'Proxina.v2.direct',
+  domain:portRule(port,index).Domain,port
+}))
+checkXrayRules(xrayFiles,[...managedXrayRules,...portXrayRules])
+assert.match(fs.readFileSync(p.join(target,'status.log'),'utf8').trimEnd().split('\n').at(-1),
+  new RegExp(`EligibleRules=${managedXrayRules.length+acceptedPorts.length} filtered=${rejectedPorts.length} `))
+files.forEach(({f,k},i)=>{if(k!==2)assert.deepEqual(fs.readFileSync(f),before[i],f)})
+assert.equal(run(p.join(process.env.DIR,'bin','xray/xray.exe'),['run','-test','-config',main]),0)
+console.log('PASS valid ports preserved, malformed rules filtered and counted without broadening')
 setActiveRules([])
 once()
 for(let {f} of files)assert(!fs.readFileSync(f,'utf8').includes('example.org'))
@@ -70,14 +93,6 @@ async function poll(description,check){
       if(remaining<=0)throw new Error(`Timed out after 5 seconds: ${description}`,{cause:error})
       await wait(Math.min(50,remaining))
     }
-  }
-}
-const originalXrayRules=JSON.parse(x).routing.rules
-const xrayFiles=files.filter(({k})=>k===2).map(({f})=>f)
-const checkXrayRules=(paths,managed)=>{
-  for(const f of paths){
-    const rules=JSON.parse(fs.readFileSync(f,'utf8')).routing.rules
-    assert.deepEqual(rules,[...managed,...originalXrayRules],f)
   }
 }
 fs.writeFileSync(p.join(target,'native-only.txt'),'1')

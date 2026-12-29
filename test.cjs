@@ -5,8 +5,11 @@ fs.writeFileSync(p.join(g,'guiNConfig.json'),'{}')
 const db=new D(p.join(g,'guiNDB.db'),{timeout:3000})
 db.exec('CREATE TABLE RoutingItem(Id text, Remarks text, RuleSet text,IsActive integer);CREATE TABLE ProfileItem(Address text,CoreType integer,ConfigType integer,Subid text)')
 const insert=db.prepare('INSERT INTO RoutingItem values(?,?,?,?)')
-insert.run('alpha','Personal',JSON.stringify([{Domain:['domain:example.org'],OutboundTag:'direct',Enabled:true},{Domain:['full:ads.example.net'],OutboundTag:'block',Enabled:true},{Domain:['domain:remote.example.net'],OutboundTag:'proxy',Enabled:true},{Domain:['domain:disabled.example.net'],OutboundTag:'direct',Enabled:false},{Ip:['10.0.0.0/8'],OutboundTag:'direct',Enabled:true}]),1)
+const originalRules=[{Domain:['domain:example.org'],OutboundTag:'direct',Enabled:true},{Domain:['full:ads.example.net'],OutboundTag:'block',Enabled:true},{Domain:['domain:remote.example.net'],OutboundTag:'proxy',Enabled:true},{Domain:['domain:disabled.example.net'],OutboundTag:'direct',Enabled:false},{Ip:['10.0.0.0/8'],OutboundTag:'direct',Enabled:true}]
+insert.run('alpha','Personal',JSON.stringify(originalRules),1)
 insert.run('otherId','Another',JSON.stringify([{Domain:['domain:new.example.com'],OutboundTag:'direct',Enabled:true}]),0)
+const updateRuleSet=db.prepare('UPDATE RoutingItem SET RuleSet=? WHERE Id=? AND IsActive=1')
+const setActiveRules=rules=>assert.equal(updateRuleSet.run(JSON.stringify(rules),'alpha').changes,1)
 const files=[]
 function add(k,raw,subid='random-sub'){
 let name=require('crypto').randomUUID()+(k===13?'.yaml':'.json'),f=p.join(g,name)
@@ -14,6 +17,7 @@ fs.writeFileSync(f,raw);files.push({f,k,raw});db.prepare('insert into ProfileIte
 return f}
 const x=JSON.stringify({outbounds:[{protocol:'vless',tag:'proxy',settings:{vnext:[{address:'127.0.0.1',port:12345,users:[{id:require('crypto').randomUUID(),encryption:'none'}]}]}},{protocol:'trojan',tag:'backup',settings:{servers:[{address:'127.0.0.1',port:12345,password:'synthetic-example'}]}}],routing:{rules:[{network:'tcp,udp',outboundTag:'proxy'}]}})
 const main=add(2,x,'synthetic-sub-a');fs.writeFileSync(p.join(b,'config.json'),x)
+const originalMain=fs.readFileSync(main)
 add(2,x,'synthetic-sub-b')
 add(2,x,'')
 add(24,JSON.stringify({outbounds:[{type:'direct',tag:'base'}]}))
@@ -49,18 +53,61 @@ assert.equal(db.prepare('UPDATE RoutingItem SET Remarks=? WHERE Id=? AND IsActiv
 once()
 files.forEach(({f},i)=>assert.deepEqual(fs.readFileSync(f),before[i],f))
 console.log('PASS active routing profile rename preserves fixture bytes')
-db.exec("UPDATE RoutingItem SET RuleSet='[]' WHERE Id='alpha'")
+setActiveRules([])
 once()
 for(let {f} of files)assert(!fs.readFileSync(f,'utf8').includes('example.org'))
 console.log('PASS empty profile removes managed rules')
-const wait=t=>new Promise(r=>setTimeout(r,t));const child=cp.spawn(real,['--watch'],{windowsHide:true})
+const wait=t=>new Promise(r=>setTimeout(r,t))
+async function poll(description,check){
+  const deadline=performance.now()+5000
+  while(true){
+    try{
+      check()
+      return
+    }catch(error){
+      if(error.code!=='ERR_ASSERTION')throw error
+      const remaining=deadline-performance.now()
+      if(remaining<=0)throw new Error(`Timed out after 5 seconds: ${description}`,{cause:error})
+      await wait(Math.min(50,remaining))
+    }
+  }
+}
+const originalXrayRules=JSON.parse(x).routing.rules
+const xrayFiles=files.filter(({k})=>k===2).map(({f})=>f)
+const checkXrayRules=(paths,managed)=>{
+  for(const f of paths){
+    const rules=JSON.parse(fs.readFileSync(f,'utf8')).routing.rules
+    assert.deepEqual(rules,[...managed,...originalXrayRules],f)
+  }
+}
+fs.writeFileSync(p.join(target,'native-only.txt'),'1')
+const child=cp.spawn(real,['--watch'],{windowsHide:true})
 ;(async()=>{try{
-await wait(800)
+setActiveRules(originalRules)
+await poll('watcher applies the original rules',()=>checkXrayRules(xrayFiles,managedXrayRules))
+const temporaryDomain=['domain:lifecycle.example.org']
+setActiveRules([...originalRules,{Domain:temporaryDomain,OutboundTag:'direct',Enabled:true}])
+const temporaryRule={type:'field',ruleTag:'Proxina.v2.4',outboundTag:'Proxina.v2.direct',domain:temporaryDomain}
+await poll('temporary rule appears once per Xray profile',()=>checkXrayRules(xrayFiles,[...managedXrayRules,temporaryRule]))
+setActiveRules(originalRules)
+await poll('temporary rule disappears',()=>checkXrayRules(xrayFiles,managedXrayRules))
+const replacement=main+'.tmp'
+fs.writeFileSync(replacement,originalMain)
+fs.renameSync(replacement,main)
+await poll('watcher restores the original managed rules after replacement',()=>checkXrayRules([main],managedXrayRules))
+console.log('PASS watch rule addition, removal and file replacement without duplicate rules')
 db.exec('update RoutingItem set IsActive=1-IsActive')
-await wait(900)
-for(let {f} of files){let data=fs.readFileSync(f,'utf8');assert(data.includes('new.example.com')&&!data.includes('example.org'))}
-let newfile=add(2,x);fs.writeFileSync(main,x);await wait(900)
-for(let f of [main,newfile])assert(fs.readFileSync(f,'utf8').includes('new.example.com'))
+await poll('watcher applies the switched routing profile',()=>{
+  for(const {f} of files){
+    const data=fs.readFileSync(f,'utf8')
+    assert(data.includes('new.example.com')&&!data.includes('example.org'),f)
+  }
+})
+const newfile=add(2,x)
+fs.writeFileSync(main,originalMain)
+await poll('watcher applies rules to new and renewed files',()=>{
+  for(const f of [main,newfile])assert(fs.readFileSync(f,'utf8').includes('new.example.com'),f)
+})
 assert.equal(child.exitCode,null);console.log('PASS switch, new profile and renewal')
 }finally{child.kill();await wait(400)}
 fs.copyFileSync(lab,real)

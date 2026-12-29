@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Drawing;
 using System.Diagnostics;
 using System.Windows.Forms;
@@ -118,6 +122,10 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-exit-policy"){
+ Environment.ExitCode=TestExitPolicy(args);
+ return;
+ }
  if(args[0]=="--test-guard-state"){
  Environment.ExitCode=TestGuardState(args);
  return;
@@ -137,6 +145,20 @@ partial class Proxina {
  }catch(Exception ex){if(args.Length==0)MessageBox.Show(ex.Message);else LogStartupError(ex);Environment.ExitCode=1;}
  }
 #if LAB
+ static int TestExitPolicy(string[] args)
+ {
+     int ageSeconds, maximumAgeSeconds;
+     bool countryConflict;
+     if (args.Length != 9 || !Int32.TryParse(args[4], out ageSeconds) ||
+         !Int32.TryParse(args[5], out maximumAgeSeconds) || !Boolean.TryParse(args[8], out countryConflict))
+         return 2;
+
+     Console.WriteLine(ExitPolicy.Decide(args[1] == "-" ? null : args[1], args[2], args[3],
+         TimeSpan.FromSeconds(ageSeconds), TimeSpan.FromSeconds(maximumAgeSeconds),
+         args[6] == "-" ? null : args[6].Split(','), args[7] == "-" ? null : args[7].Split(','), countryConflict));
+     return 0;
+ }
+
  static int TestGuardState(string[] args)
  {
      var epoch = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -253,5 +275,67 @@ sealed class GuardState
         }
 
         return new GuardState(GuardPhase.Fault, ValidationId);
+    }
+}
+
+enum ExitVerdict { Invalid, Stale, Denied, RevalidationRequired, Approved }
+
+static class ExitPolicy
+{
+    public static ExitVerdict Decide(string previousIp, string currentIp, string countryCode,
+        TimeSpan age, TimeSpan maximumAge, IEnumerable<string> allowlist = null,
+        IEnumerable<string> denylist = null, bool countryConflict = false)
+    {
+        var current = NormalizeAddress(currentIp);
+        var previous = NormalizeAddress(previousIp);
+        var country = NormalizeCountry(countryCode);
+        if (current == null || (previousIp != null && previous == null) ||
+            country == null || countryConflict || age < TimeSpan.Zero || maximumAge <= TimeSpan.Zero)
+            return ExitVerdict.Invalid;
+        if (age >= maximumAge)
+            return ExitVerdict.Stale;
+
+        var allowed = (allowlist ?? Enumerable.Empty<string>()).Select(NormalizeCountry).ToArray();
+        var denied = (denylist ?? Enumerable.Empty<string>()).Select(NormalizeCountry).ToArray();
+        if (allowed.Contains(null) || denied.Contains(null))
+            return ExitVerdict.Invalid;
+        if (denied.Contains(country) || !allowed.Contains(country))
+            return ExitVerdict.Denied;
+
+        // The caller must validate the changed exit before establishing a new baseline.
+        if (previous != null && !previous.Equals(current))
+            return ExitVerdict.RevalidationRequired;
+        return ExitVerdict.Approved;
+    }
+
+    private static string NormalizeCountry(string value)
+    {
+        var country = (value ?? "").Trim();
+        return Regex.IsMatch(country, @"\A[A-Za-z]{2}\z") ? country.ToUpperInvariant() : null;
+    }
+
+    private static IPAddress NormalizeAddress(string value)
+    {
+        if (String.IsNullOrEmpty(value) || value.Length > 45 || !Regex.IsMatch(value, @"\A[0-9A-Fa-f:.]+\z"))
+            return null;
+
+        // IPAddress accepts legacy IPv4 forms. Require canonical dotted decimal, including in IPv6 tails.
+        if (value.IndexOf('.') >= 0)
+        {
+            string tail = value.Substring(value.LastIndexOf(':') + 1);
+            IPAddress ipv4;
+            if (!IPAddress.TryParse(tail, out ipv4) || ipv4.AddressFamily != AddressFamily.InterNetwork ||
+                ipv4.ToString() != tail)
+                return null;
+        }
+        else if (value.IndexOf(':') < 0)
+        {
+            return null;
+        }
+
+        IPAddress address;
+        if (!IPAddress.TryParse(value, out address))
+            return null;
+        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
     }
 }

@@ -116,6 +116,63 @@ assert.equal(releaseGuard.status,2)
 assert.equal(releaseGuard.stdout,'')
 assert.deepEqual(snapshot(),beforeGuard)
 console.log(`PASS LAB protection state (${guardCases.length} sequences), release command exclusion and unchanged fixtures`)
+const exitArgs=({previous='-',current='192.0.2.1',country='US',age=1,maxAge=10,
+  allow='US',deny='IR',conflict=false}={})=>
+  ['--test-exit-policy',previous,current,country,age,maxAge,allow,deny,conflict].map(String)
+const exitCases=[
+  ['first approved sample',{},'Approved'],
+  ['sample at time of collection',{age:0},'Approved'],
+  ['sample just before expiry',{age:9},'Approved'],
+  ['same IPv4 with mapped IPv6 evidence',{previous:'192.0.2.1',current:'::ffff:192.0.2.1'},'Approved'],
+  ['mapped previous address and plain IPv4 evidence',{previous:'::ffff:c000:201'},'Approved'],
+  ['compressed and expanded IPv6',{previous:'2001:DB8:0:0:0:0:0:10',current:'2001:db8::10'},'Approved'],
+  ['country codes normalize consistently',{country:' us ',allow:'DE, Us ',deny:'ir'},'Approved'],
+  ['deny wins when IR is on both lists',{country:'ir',allow:'US,IR',deny:' IR '},'Denied'],
+  ['deny wins after an address change',{previous:'198.51.100.1',country:'IR',allow:'IR'},'Denied'],
+  ['country absent from allowlist',{country:'DE'},'Denied'],
+  ['omitted allowlist',{allow:'-'},'Denied'],
+  ['blank country',{country:' '},'Invalid'],
+  ['conflicting country lookup',{conflict:true},'Invalid'],
+  ['compound country evidence',{country:'US,DE'},'Invalid'],
+  ['non-ASCII country label',{country:'Uſ'},'Invalid'],
+  ['missing IP',{current:''},'Invalid'],
+  ['blank previous IP is invalid',{previous:''},'Invalid'],
+  ['invalid previous IP',{previous:'192.0.2.256'},'Invalid'],
+  ['malformed IPv6',{current:'2001:db8:::10'},'Invalid'],
+  ['scoped IPv6',{current:'2001:db8::10%12'},'Invalid'],
+  ['IP with a port',{current:'[2001:db8::10]:443'},'Invalid'],
+  ['abbreviated IPv4',{current:'192.0.513'},'Invalid'],
+  ['noncanonical IPv4',{current:'192.0.2.001'},'Invalid'],
+  ['mapped IPv6 with noncanonical IPv4 tail',{current:'::ffff:192.0.2.001'},'Invalid'],
+  ['malformed denylist',{deny:'US?,IR'},'Invalid'],
+  ['malformed allowlist',{allow:'US,'},'Invalid'],
+  ['future timestamp',{age:-1},'Invalid'],
+  ['zero maximum age',{maxAge:0},'Invalid'],
+  ['negative maximum age',{maxAge:-1},'Invalid'],
+  ['at expiry',{age:10},'Stale'],
+  ['past expiry',{age:11},'Stale'],
+  ['changed IPv4',{previous:'198.51.100.1'},'RevalidationRequired'],
+  ['changed IPv6',{previous:'2001:db8::11',current:'2001:db8::10'},'RevalidationRequired'],
+  ['changed address family',{previous:'2001:db8::10'},'RevalidationRequired'],
+  ['expired sample after an address change',{previous:'198.51.100.1',age:10},'Stale']
+]
+const beforeExitPolicy=snapshot()
+const runExit=(exe,args)=>cp.spawnSync(exe,args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:12000})
+for(const [description,input,verdict] of exitCases){
+  const result=runExit(lab,exitArgs(input))
+  assert.ifError(result.error)
+  assert.equal(result.status,0,description+' '+result.stderr)
+  assert.equal(result.stdout.trimEnd(),verdict,description)
+}
+const invalidExit=runExit(lab,exitArgs().slice(0,-1))
+assert.ifError(invalidExit.error)
+assert.equal(invalidExit.status,2)
+const releaseExit=runExit(real,exitArgs())
+assert.ifError(releaseExit.error)
+assert.equal(releaseExit.status,2)
+assert.equal(releaseExit.stdout,'')
+assert.deepEqual(snapshot(),beforeExitPolicy)
+console.log(`PASS LAB exit policy (${exitCases.length} cases), release command exclusion and unchanged fixtures`)
 const subscriptions=()=>db.prepare('SELECT Id, Remarks FROM SubItem ORDER BY Id').all()
 const originalSubscriptions=subscriptions()
 function checkPreview(folder){

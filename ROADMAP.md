@@ -1,6 +1,6 @@
 # Proxina roadmap
 
-Checked tasks have passed synthetic regression tests. Unchecked tasks are planned. Version 2.0 ships routing synchronization only.
+Checked tasks have met their implementation or documentation criteria. Unchecked tasks are planned. Version 2.0 ships routing synchronization only.
 
 ## Protection contract
 
@@ -28,9 +28,11 @@ Start with [the build guide](BUILD.md). Work in a disposable checkout. Give the 
 - [x] [06 · Protection state machine](prompts/06.md)
 - [x] [07 · Exit decision](prompts/07.md)
 - [x] [08 · Proxy health sample](prompts/08.md)
-- [ ] [09 · Filter plan model](prompts/09.md)
-- [ ] [10 · Atomic filter plan](prompts/10.md)
-- [ ] [11 · WFP review gate](prompts/11.md)
+- [x] [09 · Filter plan model](prompts/09.md)
+- [x] [10 · Atomic filter plan](prompts/10.md)
+- [x] [11 · WFP review gate](prompts/11.md)
+
+**Step 11 documentation complete. Live filtering remains blocked.** See the [WFP review](docs/wfp-review.md). Step 12 requires independent written approval for the isolated VM tests.
 
 ## Isolated Windows lab
 

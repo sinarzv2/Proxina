@@ -9,7 +9,7 @@ Run from the extracted source directory, replacing the example path.
     .\Build.ps1 -Lab
     node .\test.cjs
 
-Expect twelve PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
+Expect fourteen PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
 
 Build.ps1 lists each C# input explicitly. Keep extra laboratory tools out of the release target. Run one step at a time and preserve a known-good copy before each change.
 
@@ -28,3 +28,5 @@ The following checks apply to builds from main after v2.0.
 ## Protection model checks on main
 
 The LAB suite tests state transitions, exit decisions and HTTPS sampling through a local proxy. Allow loopback connections for the temporary test processes. The tests use a short-lived self-signed certificate for a synthetic endpoint and do not install it in the Windows trust store. The suite also checks that the release executable rejects these test commands. Passing these checks does not establish traffic enforcement for applications or browsers.
+
+FilterPlan.cs and FilterTransaction.cs are LAB-only inputs. Tests simulate IPv4 and IPv6 decisions and transaction failure, retry and scoped removal in memory. They install no filters. See the [WFP review](docs/wfp-review.md) for the outstanding approval and evidence requirements.

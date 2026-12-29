@@ -67,7 +67,7 @@ const filterPlanArgs=(address,port,connections)=>[
   '--test-filter-plan',address,String(port),protectedExe,helperExe,
   ...connections.map(connection=>connection.join(','))
 ]
-const runFilterPlan=(exe,args)=>{
+const runFilterCommand=(exe,args)=>{
   const result=cp.spawnSync(exe,args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:12000})
   assert.ifError(result.error)
   return result
@@ -100,19 +100,29 @@ for(const [layer,proxy,otherLayer,otherProxy] of [
     [v6,tcp,'2001:db8::10',443,controlExe,'OutsideScope'],
     [layer,tcp,proxy,proxyPort,controlExe,'OutsideScope'])
   const args=filterPlanArgs(proxy,proxyPort,cases.map(row=>row.slice(0,-1)))
-  const result=runFilterPlan(lab,args)
+  const result=runFilterCommand(lab,args)
   assert.equal(result.status,0,result.stderr)
   assert.deepEqual(result.stdout.trimEnd().split(/\r?\n/),cases.map(row=>row.at(-1)))
-  assert.equal(runFilterPlan(real,args).status,2)
+  assert.equal(runFilterCommand(real,args).status,2)
 }
 for(const [address,port] of [['0.0.0.0',proxyPort],['192.168.10.8',proxyPort],['::',proxyPort],
   ['::ffff:127.0.0.1',proxyPort],['127.0.0.1',0],['::1',65536]]){
-  const result=runFilterPlan(lab,filterPlanArgs(address,port,[[v4,tcp,'127.0.0.1',proxyPort,protectedExe]]))
+  const result=runFilterCommand(lab,filterPlanArgs(address,port,[[v4,tcp,'127.0.0.1',proxyPort,protectedExe]]))
   assert.equal(result.status,2)
   assert.equal(result.stdout,'')
 }
 assert.deepEqual(snapshot(),beforeFilterPlan)
 console.log('PASS LAB IPv4/IPv6 filter decisions, helper scope, invalid endpoints, release exclusion and unchanged fixtures')
+const beforeFilterTransaction=snapshot()
+const filterTransactionArgs=['--test-filter-transaction']
+const filterTransaction=runFilterCommand(lab,filterTransactionArgs)
+assert.equal(filterTransaction.status,0,filterTransaction.stderr)
+assert.deepEqual(filterTransaction.stdout.trimEnd().split(/\r?\n/),[
+  'Original True','Aborted True','Retried True','Duplicate True','Rebuilt True','Removed True','RepeatedRemoval True'
+])
+assert.equal(runFilterCommand(real,filterTransactionArgs).status,2)
+assert.deepEqual(snapshot(),beforeFilterTransaction)
+console.log('PASS LAB atomic filter replacement, second-add rollback, retry, duplicate apply and scoped removal')
 const guardSample=({now=2,id=1,checkedAt=2,expiresAt=10,filter=true,proxy=true,exit=true}={})=>
   ['Evidence',now,id,checkedAt,expiresAt,filter,proxy,exit].join(',')
 const begin='Revalidate,1'

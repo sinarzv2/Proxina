@@ -7,7 +7,7 @@ $options=@('/nologo','/target:winexe','/platform:x64','/optimize+','/r:System.We
 $sources=@('Proxina.cs','Setup.cs')
 if($Lab){
     $options+=@('/define:LAB','/out:build\Lab.exe')
-    $sources+='FilterPlan.cs'
+    $sources+=@('FilterPlan.cs','FilterTransaction.cs')
 }else{
     $options+='/out:build\Proxina-Setup.exe'
 }

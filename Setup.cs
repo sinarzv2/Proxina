@@ -129,6 +129,10 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-filter-transaction"){
+ Environment.ExitCode=TestFilterTransaction(args);
+ return;
+ }
  if(args[0]=="--test-filter-plan"){
  Environment.ExitCode=TestFilterPlan(args);
  return;
@@ -160,6 +164,70 @@ partial class Proxina {
  }catch(Exception ex){if(args.Length==0)MessageBox.Show(ex.Message);else LogStartupError(ex);Environment.ExitCode=1;}
  }
 #if LAB
+ static int TestFilterTransaction(string[] args)
+ {
+     if (args.Length != 1)
+         return 2;
+
+     var store = new InMemoryFilterStore();
+     var owner = new FilterPlanTransaction(store);
+     var foreignOwner = new FilterPlanTransaction(store);
+     var paths = new[] { @"C:\Lab\managed.exe", @"C:\Lab\helper.exe" };
+     var original = new FilterPlan(paths, IPAddress.Loopback, 39109);
+     var replacement = new FilterPlan(paths, IPAddress.IPv6Loopback, 39110);
+     var foreignPlan = new FilterPlan(new[] { @"C:\Lab\foreign.exe" }, IPAddress.Loopback, 39111);
+     foreignOwner.Apply(foreignPlan);
+     var foreignEntries = store.Snapshot();
+     owner.Apply(original);
+     var originalEntries = store.Snapshot();
+     var originalOwned = originalEntries.Except(foreignEntries).ToArray();
+     Console.WriteLine("Original {0}", CompleteFilterPlan(originalOwned, original) &&
+         CompleteFilterPlan(foreignEntries, foreignPlan) && !foreignEntries.Except(originalEntries).Any());
+
+     store.FailOnAddNumber = 2;
+     try
+     {
+         owner.Apply(replacement);
+         return 1;
+     }
+     catch (IOException)
+     {
+         Console.WriteLine("Aborted {0}", new HashSet<KeyValuePair<Guid, FilterPlanEntry>>(originalEntries)
+             .SetEquals(store.Snapshot()));
+     }
+
+     store.FailOnAddNumber = 0;
+     owner.Apply(replacement);
+     var retried = store.Snapshot();
+     Console.WriteLine("Retried {0}", CompleteFilterPlan(retried.Except(foreignEntries), replacement) &&
+         !foreignEntries.Except(retried).Any() && originalOwned.All(entry => !retried.ContainsKey(entry.Key)));
+
+     owner.Apply(replacement);
+     Console.WriteLine("Duplicate {0}", new HashSet<KeyValuePair<Guid, FilterPlanEntry>>(retried)
+         .SetEquals(store.Snapshot()));
+
+     var rebuilt = new FilterPlan(paths, IPAddress.IPv6Loopback, 39110);
+     owner.Apply(rebuilt);
+     var rebuiltEntries = store.Snapshot();
+     Console.WriteLine("Rebuilt {0}", CompleteFilterPlan(rebuiltEntries.Except(foreignEntries), rebuilt) &&
+         !foreignEntries.Except(rebuiltEntries).Any());
+
+     owner.Remove();
+     var expected = new HashSet<KeyValuePair<Guid, FilterPlanEntry>>(foreignEntries);
+     Console.WriteLine("Removed {0}", expected.SetEquals(store.Snapshot()));
+     owner.Remove();
+     Console.WriteLine("RepeatedRemoval {0}", expected.SetEquals(store.Snapshot()));
+     return 0;
+ }
+
+ static bool CompleteFilterPlan(IEnumerable<KeyValuePair<Guid, FilterPlanEntry>> entries, FilterPlan plan)
+ {
+     var layers = entries.Where(entry => ReferenceEquals(entry.Value.Plan, plan))
+         .Select(entry => entry.Value.Layer).OrderBy(layer => layer);
+     return entries.Count() == 2 &&
+         layers.SequenceEqual(new[] { ConnectLayer.AleAuthConnectV4, ConnectLayer.AleAuthConnectV6 });
+ }
+
  static int TestFilterPlan(string[] args)
  {
      IPAddress proxyAddress;

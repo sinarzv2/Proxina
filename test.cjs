@@ -56,6 +56,66 @@ const snapshot=()=>fs.readdirSync(root,{recursive:true,withFileTypes:true}).map(
   const hash=entry.isFile()&&path!==previewLog?createHash('sha256').update(fs.readFileSync(path)).digest('hex'):null
   return [p.relative(root,path),hash]
 }).filter(([path])=>path!==p.relative(root,previewLog)).sort()
+const guardSample=({now=2,id=1,checkedAt=2,expiresAt=10,filter=true,proxy=true,exit=true}={})=>
+  ['Evidence',now,id,checkedAt,expiresAt,filter,proxy,exit].join(',')
+const begin='Revalidate,1'
+const full=guardSample()
+const guardCases=[
+  ['initial state',[],[]],
+  ['Locked ignores evidence and ticks',[full,'Tick,3'],['Locked','Locked']],
+  ['Locked faults on error',['Error,1'],['Fault']],
+  ['Checking accepts complete evidence',[begin,'Tick,1',full],['Checking','Checking','Ready']],
+  ['Checking faults on error',[begin,'Error,2'],['Checking','Fault']],
+  ['Checking restarts with a new validation',[begin,'Revalidate,2',guardSample({id:2})],
+    ['Checking','Checking','Ready']],
+  ['Ready stays open before expiry and closes at expiry',[begin,full,'Tick,9','Tick,10'],
+    ['Checking','Ready','Ready','Fault']],
+  ['Ready accepts newer evidence',[begin,full,guardSample({now:4,checkedAt:4,expiresAt:12}),'Tick,10'],
+    ['Checking','Ready','Ready','Ready']],
+  ['Ready cannot renew after a freshness gap',[begin,full,guardSample({now:10,checkedAt:10,expiresAt:20})],
+    ['Checking','Ready','Fault']],
+  ['Ready faults on error',[begin,full,'Error,3'],['Checking','Ready','Fault']],
+  ['Ready closes during revalidation',[begin,full,'Revalidate,3'],['Checking','Ready','Checking']],
+  ['Fault requires explicit revalidation',
+    [begin,full,'Error,3',guardSample({now:4,checkedAt:4}),'Tick,5','Error,5','Revalidate,6',
+      guardSample({now:7,id:2,checkedAt:7})],
+    ['Checking','Ready','Fault','Fault','Fault','Fault','Checking','Ready']],
+  ['Evidence from a prior attempt is rejected after restart',[begin,'Revalidate,2',full],
+    ['Checking','Checking','Fault']],
+  ['Evidence checked before validation is rejected',[begin,guardSample({checkedAt:0})],['Checking','Fault']],
+  ['Future evidence is rejected',[begin,guardSample({checkedAt:3})],['Checking','Fault']],
+  ['Expired evidence is rejected',[begin,guardSample({expiresAt:2})],['Checking','Fault']],
+  ['A repeated sample cannot extend readiness',[begin,full,guardSample({now:3,expiresAt:20})],
+    ['Checking','Ready','Fault']],
+  ['Clock rollback closes readiness',[begin,full,'Tick,1'],['Checking','Ready','Fault']]
+]
+for(const filter of [false,true])for(const proxy of [false,true])for(const exit of [false,true]){
+  if(filter&&proxy&&exit)continue
+  const reason=`filter=${filter} proxy=${proxy} exit=${exit}`
+  guardCases.push(
+    [`Checking rejects ${reason}`,[begin,guardSample({filter,proxy,exit})],['Checking','Fault']],
+    [`Ready revokes on ${reason}`,[begin,full,guardSample({now:3,checkedAt:3,filter,proxy,exit})],
+      ['Checking','Ready','Fault']])
+}
+const beforeGuard=snapshot()
+const runGuard=(exe,args)=>cp.spawnSync(exe,['--test-guard-state',...args],
+  {cwd:root,windowsHide:true,encoding:'utf8',timeout:12000})
+for(const [description,steps,phases] of guardCases){
+  const result=runGuard(lab,steps)
+  assert.ifError(result.error)
+  assert.equal(result.status,0,description+' '+result.stderr)
+  assert.deepEqual(result.stdout.trimEnd().split(/\r?\n/),
+    ['Locked',...phases.map(phase=>`${phase} ${phase==='Ready'?'True':'False'}`)],description)
+}
+const invalidGuard=runGuard(lab,[begin,'Evidence,2'])
+assert.ifError(invalidGuard.error)
+assert.equal(invalidGuard.status,2)
+const releaseGuard=runGuard(real,[begin,full])
+assert.ifError(releaseGuard.error)
+assert.equal(releaseGuard.status,2)
+assert.equal(releaseGuard.stdout,'')
+assert.deepEqual(snapshot(),beforeGuard)
+console.log(`PASS LAB protection state (${guardCases.length} sequences), release command exclusion and unchanged fixtures`)
 const subscriptions=()=>db.prepare('SELECT Id, Remarks FROM SubItem ORDER BY Id').all()
 const originalSubscriptions=subscriptions()
 function checkPreview(folder){

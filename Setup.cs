@@ -118,6 +118,10 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-guard-state"){
+ Environment.ExitCode=TestGuardState(args);
+ return;
+ }
  if(args[0]=="--test-reload-evidence"&&args.Length==5){
  int deadlineOffset;bool requestServed;
  if(Int32.TryParse(args[3],out deadlineOffset)&&Boolean.TryParse(args[4],out requestServed)){
@@ -132,5 +136,122 @@ partial class Proxina {
  Environment.ExitCode=2;
  }catch(Exception ex){if(args.Length==0)MessageBox.Show(ex.Message);else LogStartupError(ex);Environment.ExitCode=1;}
  }
+#if LAB
+ static int TestGuardState(string[] args)
+ {
+     var epoch = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+     var state = GuardState.Initial;
+     Console.WriteLine(state.Phase);
+     foreach (var step in args.Skip(1))
+     {
+         var fields = step.Split(',');
+         GuardEvent signal;
+         int now;
+         if (fields.Length < 2 || !Enum.TryParse(fields[0], out signal) ||
+             !Enum.IsDefined(typeof(GuardEvent), signal) || !Int32.TryParse(fields[1], out now))
+             return 2;
+
+         var evidence = default(GuardEvidence);
+         if (signal == GuardEvent.Evidence)
+         {
+             long validationId;
+             int checkedAt, expiresAt;
+             bool filteringHealthy, proxyVerified, exitApproved;
+             if (fields.Length != 8 || !Int64.TryParse(fields[2], out validationId) ||
+                 !Int32.TryParse(fields[3], out checkedAt) || !Int32.TryParse(fields[4], out expiresAt) ||
+                 !Boolean.TryParse(fields[5], out filteringHealthy) ||
+                 !Boolean.TryParse(fields[6], out proxyVerified) || !Boolean.TryParse(fields[7], out exitApproved))
+                 return 2;
+             evidence = new GuardEvidence(validationId, epoch.AddSeconds(checkedAt), epoch.AddSeconds(expiresAt),
+                 filteringHealthy, proxyVerified, exitApproved);
+         }
+         else if (fields.Length != 2)
+         {
+             return 2;
+         }
+
+         var time = epoch.AddSeconds(now);
+         state = state.Transition(signal, time, evidence);
+         Console.WriteLine("{0} {1}", state.Phase, state.CanAdmit(time));
+     }
+     return 0;
+ }
+#endif
  static void LogStartupError(Exception ex){try{File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"status.log"),DateTime.Now.ToString("s")+" "+ex.GetType().Name+Environment.NewLine);}catch{}}
+}
+
+enum GuardPhase { Locked, Checking, Ready, Fault }
+enum GuardEvent { Revalidate, Evidence, Error, Tick }
+
+struct GuardEvidence
+{
+    public readonly long ValidationId;
+    public readonly DateTimeOffset CheckedAt;
+    public readonly DateTimeOffset ExpiresAt;
+    public readonly bool FilteringHealthy;
+    public readonly bool ProxyVerified;
+    public readonly bool ExitApproved;
+
+    public GuardEvidence(long validationId, DateTimeOffset checkedAt, DateTimeOffset expiresAt,
+        bool filteringHealthy, bool proxyVerified, bool exitApproved)
+    {
+        ValidationId = validationId;
+        CheckedAt = checkedAt;
+        ExpiresAt = expiresAt;
+        FilteringHealthy = filteringHealthy;
+        ProxyVerified = proxyVerified;
+        ExitApproved = exitApproved;
+    }
+}
+
+sealed class GuardState
+{
+    public static readonly GuardState Initial = new GuardState(GuardPhase.Locked, 0);
+
+    public readonly GuardPhase Phase;
+    public readonly long ValidationId;
+    private readonly DateTimeOffset checkedAt;
+    private readonly DateTimeOffset expiresAt;
+
+    private GuardState(GuardPhase phase, long validationId, DateTimeOffset checkedAt = default(DateTimeOffset),
+        DateTimeOffset expiresAt = default(DateTimeOffset))
+    {
+        Phase = phase;
+        ValidationId = validationId;
+        this.checkedAt = checkedAt;
+        this.expiresAt = expiresAt;
+    }
+
+    public bool CanAdmit(DateTimeOffset now)
+    {
+        return Phase == GuardPhase.Ready && checkedAt <= now && now < expiresAt;
+    }
+
+    public GuardState Transition(GuardEvent signal, DateTimeOffset now, GuardEvidence evidence = default(GuardEvidence))
+    {
+        switch (signal)
+        {
+            case GuardEvent.Revalidate:
+                // Use a fresh ID so a delayed result cannot satisfy a new validation.
+                if (ValidationId < Int64.MaxValue)
+                    return new GuardState(GuardPhase.Checking, ValidationId + 1, now);
+                break;
+            case GuardEvent.Tick:
+                if (Phase != GuardPhase.Ready || CanAdmit(now))
+                    return this;
+                break;
+            case GuardEvent.Evidence:
+                if (Phase == GuardPhase.Locked || Phase == GuardPhase.Fault)
+                    return this;
+                // In Checking, checkedAt holds the start of the active validation.
+                if (evidence.ValidationId == ValidationId &&
+                    evidence.CheckedAt >= checkedAt && evidence.CheckedAt <= now && now < evidence.ExpiresAt &&
+                    (Phase == GuardPhase.Checking || (CanAdmit(now) && evidence.CheckedAt > checkedAt)) &&
+                    evidence.FilteringHealthy && evidence.ProxyVerified && evidence.ExitApproved)
+                    return new GuardState(GuardPhase.Ready, ValidationId, evidence.CheckedAt, evidence.ExpiresAt);
+                break;
+        }
+
+        return new GuardState(GuardPhase.Fault, ValidationId);
+    }
 }

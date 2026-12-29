@@ -129,6 +129,10 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-filter-plan"){
+ Environment.ExitCode=TestFilterPlan(args);
+ return;
+ }
  if(args[0]=="--test-exit-probe"){
  Environment.ExitCode=TestExitProbe(args);
  return;
@@ -156,6 +160,40 @@ partial class Proxina {
  }catch(Exception ex){if(args.Length==0)MessageBox.Show(ex.Message);else LogStartupError(ex);Environment.ExitCode=1;}
  }
 #if LAB
+ static int TestFilterPlan(string[] args)
+ {
+     IPAddress proxyAddress;
+     int proxyPort;
+     if (args.Length < 6 || !IPAddress.TryParse(args[1], out proxyAddress) ||
+         !Int32.TryParse(args[2], out proxyPort))
+         return 2;
+
+     FilterPlan plan;
+     try
+     {
+         plan = new FilterPlan(new[] { args[3], args[4] }, proxyAddress, proxyPort);
+     }
+     catch (ArgumentException)
+     {
+         return 2;
+     }
+
+     foreach (var connection in args.Skip(5))
+     {
+         var fields = connection.Split(new[] { ',' }, 5);
+         ConnectLayer layer;
+         int protocol, port;
+         IPAddress destination;
+         if (fields.Length != 5 || !Enum.TryParse(fields[0], out layer) ||
+             !Enum.IsDefined(typeof(ConnectLayer), layer) || !Int32.TryParse(fields[1], out protocol) ||
+             !IPAddress.TryParse(fields[2], out destination) || !Int32.TryParse(fields[3], out port))
+             return 2;
+
+         Console.WriteLine(plan.Evaluate(fields[4], layer, (ProtocolType)protocol, destination, port));
+     }
+     return 0;
+ }
+
  static int TestExitProbe(string[] args)
  {
      Uri endpoint, proxy;

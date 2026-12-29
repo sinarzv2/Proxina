@@ -58,6 +58,61 @@ const snapshot=()=>fs.readdirSync(root,{recursive:true,withFileTypes:true}).map(
   const hash=entry.isFile()&&path!==previewLog?createHash('sha256').update(fs.readFileSync(path)).digest('hex'):null
   return [p.relative(root,path),hash]
 }).filter(([path])=>path!==p.relative(root,previewLog)).sort()
+const protectedExe=p.join(root,'Managed Browser','browser.exe')
+const helperExe=p.join(root,'Managed Browser','network-helper.exe')
+const controlExe=p.join(root,'Other Browser','browser.exe')
+const v4='AleAuthConnectV4',v6='AleAuthConnectV6'
+const tcp=6,udp=17,proxyPort=39109
+const filterPlanArgs=(address,port,connections)=>[
+  '--test-filter-plan',address,String(port),protectedExe,helperExe,
+  ...connections.map(connection=>connection.join(','))
+]
+const runFilterPlan=(exe,args)=>{
+  const result=cp.spawnSync(exe,args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:12000})
+  assert.ifError(result.error)
+  return result
+}
+const beforeFilterPlan=snapshot()
+for(const [layer,proxy,otherLayer,otherProxy] of [
+  [v4,'127.0.0.1',v6,'::1'],
+  [v6,'::1',v4,'127.0.0.1']
+]){
+  const connections=[
+    [layer,tcp,proxy,proxyPort,'Permit'],
+    [layer,udp,proxy,53,'Deny'],                         // DNS
+    [layer,tcp,proxy,53,'Deny'],                         // TCP DNS
+    [v4,udp,'192.0.2.10',443,'Deny'],                    // QUIC
+    [v6,udp,'2001:db8::10',443,'Deny'],                  // IPv6 QUIC
+    [layer,udp,proxy,proxyPort,'Deny'],
+    [v4,tcp,'192.168.10.8',proxyPort,'Deny'],             // LAN
+    [v6,tcp,'fd00::8',proxyPort,'Deny'],                  // IPv6 LAN
+    [layer,tcp,proxy,proxyPort+1,'Deny'],
+    [v4,tcp,'127.0.0.2',proxyPort,'Deny'],
+    [v6,tcp,'2001:4860::1234',443,'Deny'],                // Public IPv6
+    [v4,tcp,'192.0.2.10',proxyPort,'Deny'],
+    [v6,tcp,'::ffff:127.0.0.1',proxyPort,'Deny'],
+    [otherLayer,tcp,otherProxy,proxyPort,'Deny'],
+    [otherLayer,tcp,proxy,proxyPort,'Deny']
+  ]
+  const cases=[protectedExe,helperExe.toUpperCase()].flatMap(executable=>
+    connections.map(([layer,protocol,address,port,decision])=>[layer,protocol,address,port,executable,decision]))
+  cases.push([v4,udp,'192.0.2.10',53,controlExe,'OutsideScope'],
+    [v6,tcp,'2001:db8::10',443,controlExe,'OutsideScope'],
+    [layer,tcp,proxy,proxyPort,controlExe,'OutsideScope'])
+  const args=filterPlanArgs(proxy,proxyPort,cases.map(row=>row.slice(0,-1)))
+  const result=runFilterPlan(lab,args)
+  assert.equal(result.status,0,result.stderr)
+  assert.deepEqual(result.stdout.trimEnd().split(/\r?\n/),cases.map(row=>row.at(-1)))
+  assert.equal(runFilterPlan(real,args).status,2)
+}
+for(const [address,port] of [['0.0.0.0',proxyPort],['192.168.10.8',proxyPort],['::',proxyPort],
+  ['::ffff:127.0.0.1',proxyPort],['127.0.0.1',0],['::1',65536]]){
+  const result=runFilterPlan(lab,filterPlanArgs(address,port,[[v4,tcp,'127.0.0.1',proxyPort,protectedExe]]))
+  assert.equal(result.status,2)
+  assert.equal(result.stdout,'')
+}
+assert.deepEqual(snapshot(),beforeFilterPlan)
+console.log('PASS LAB IPv4/IPv6 filter decisions, helper scope, invalid endpoints, release exclusion and unchanged fixtures')
 const guardSample=({now=2,id=1,checkedAt=2,expiresAt=10,filter=true,proxy=true,exit=true}={})=>
   ['Evidence',now,id,checkedAt,expiresAt,filter,proxy,exit].join(',')
 const begin='Revalidate,1'

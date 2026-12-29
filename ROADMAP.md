@@ -25,9 +25,9 @@ Start with [the build guide](BUILD.md). Work in a disposable checkout. Give the 
 
 ## Protection model and review
 
-- [ ] [06 · Protection state machine](prompts/06.md)
-- [ ] [07 · Exit decision](prompts/07.md)
-- [ ] [08 · Proxy health sample](prompts/08.md)
+- [x] [06 · Protection state machine](prompts/06.md)
+- [x] [07 · Exit decision](prompts/07.md)
+- [x] [08 · Proxy health sample](prompts/08.md)
 - [ ] [09 · Filter plan model](prompts/09.md)
 - [ ] [10 · Atomic filter plan](prompts/10.md)
 - [ ] [11 · WFP review gate](prompts/11.md)

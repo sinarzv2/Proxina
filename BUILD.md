@@ -9,7 +9,7 @@ Run from the extracted source directory, replacing the example path.
     .\Build.ps1 -Lab
     node .\test.cjs
 
-Expect nine PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
+Expect twelve PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
 
 Build.ps1 lists each C# input explicitly. Keep extra laboratory tools out of the release target. Run one step at a time and preserve a known-good copy before each change.
 
@@ -24,3 +24,7 @@ The following checks apply to builds from main after v2.0.
 - Omit Port for an unrestricted rule. An explicit empty, null or malformed Port causes the entire rule to be skipped.
 - Run the release executable with `--preview "<path to guiConfigs>"` in a writable test directory. Wait for the process to exit and use preview.log beside the executable only after exit code 0. A failed run can leave an older report in place. If an open SQLite WAL database prevents read-only access, close the application holding it and retry. Leave database sidecar files intact.
 - The LAB suite checks reload diagnostics against simulated core IDs and deadlines. A served request alone does not establish a core change. These tests do not trigger a real reload.
+
+## Protection model checks on main
+
+The LAB suite tests state transitions, exit decisions and HTTPS sampling through a local proxy. Allow loopback connections for the temporary test processes. The tests use a short-lived self-signed certificate for a synthetic endpoint and do not install it in the Windows trust store. The suite also checks that the release executable rejects these test commands. Passing these checks does not establish traffic enforcement for applications or browsers.

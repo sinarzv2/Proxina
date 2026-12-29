@@ -1,0 +1,22 @@
+/build/
+/dist/
+/trial */
+/Backups/
+/binConfigs/
+/guiConfigs/
+*.exe
+*.dll
+*.log
+*.db*
+*.zip
+*.original
+*.hash
+*.tmp
+*.pdb
+*.user
+.vs/
+.env*
+folder.txt
+local-reload.txt
+native-only.txt
+legacy-core.txt

@@ -12,6 +12,13 @@ using System.Windows.Forms;
 using System.Threading;
 using System.Reflection;
 using System.Runtime.InteropServices;
+#if LAB
+using System.Globalization;
+using System.Security.Authentication;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Threading.Tasks;
+#endif
 [assembly:AssemblyTitle("Proxina Manager")][assembly:AssemblyProduct("Proxina")]
 [assembly:AssemblyVersion("2.0.0.0")]
 [assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -122,6 +129,10 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-exit-probe"){
+ Environment.ExitCode=TestExitProbe(args);
+ return;
+ }
  if(args[0]=="--test-exit-policy"){
  Environment.ExitCode=TestExitPolicy(args);
  return;
@@ -145,6 +156,22 @@ partial class Proxina {
  }catch(Exception ex){if(args.Length==0)MessageBox.Show(ex.Message);else LogStartupError(ex);Environment.ExitCode=1;}
  }
 #if LAB
+ static int TestExitProbe(string[] args)
+ {
+     Uri endpoint, proxy;
+     int timeout;
+     if ((args.Length != 4 && args.Length != 5) ||
+         !Uri.TryCreate(args[1], UriKind.Absolute, out endpoint) ||
+         !Uri.TryCreate(args[2], UriKind.Absolute, out proxy) ||
+         !Int32.TryParse(args[3], out timeout))
+         return 2;
+
+     var fixtureCertificate = args.Length == 5 ? File.ReadAllBytes(args[4]) : null;
+     var sample = ExitProbe.Sample(endpoint, proxy, timeout, fixtureCertificate);
+     Console.WriteLine(sample == null ? "Unknown" : "Sampled");
+     return 0;
+ }
+
  static int TestExitPolicy(string[] args)
  {
      int ageSeconds, maximumAgeSeconds;
@@ -308,13 +335,13 @@ static class ExitPolicy
         return ExitVerdict.Approved;
     }
 
-    private static string NormalizeCountry(string value)
+    internal static string NormalizeCountry(string value)
     {
         var country = (value ?? "").Trim();
         return Regex.IsMatch(country, @"\A[A-Za-z]{2}\z") ? country.ToUpperInvariant() : null;
     }
 
-    private static IPAddress NormalizeAddress(string value)
+    internal static IPAddress NormalizeAddress(string value)
     {
         if (String.IsNullOrEmpty(value) || value.Length > 45 || !Regex.IsMatch(value, @"\A[0-9A-Fa-f:.]+\z"))
             return null;
@@ -339,3 +366,176 @@ static class ExitPolicy
         return address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
     }
 }
+
+#if LAB
+sealed class ExitSample
+{
+    public readonly IPAddress Address;
+    public readonly string Country;
+    public readonly DateTimeOffset CheckedAt;
+
+    public ExitSample(IPAddress address, string country, DateTimeOffset checkedAt)
+    {
+        Address = address;
+        Country = country;
+        CheckedAt = checkedAt;
+    }
+}
+
+static class ExitProbe
+{
+    private const int MaximumBodyBytes = 1024;
+    private const int MaximumHeaderBytes = 8192;
+    // The test endpoint supplies exactly two literal ASCII fields. Reject repeats and extra fields.
+    private static readonly Regex BodyPattern = new Regex(
+        "\\A[ \\t\\r\\n]*\\{[ \\t\\r\\n]*\"(ip|country)\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\"([A-Za-z0-9:.]+)\"" +
+        "[ \\t\\r\\n]*,[ \\t\\r\\n]*\"(ip|country)\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\"([A-Za-z0-9:.]+)\"[ \\t\\r\\n]*\\}[ \\t\\r\\n]*\\z",
+        RegexOptions.CultureInvariant);
+
+    // Null represents Unknown. A sample is evidence for later policy evaluation.
+    public static ExitSample Sample(Uri endpoint, Uri proxy, int timeoutMilliseconds, byte[] fixtureCertificate)
+    {
+        IPAddress proxyAddress;
+        if (endpoint == null || !endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeHttps ||
+            !endpoint.IsLoopback || endpoint.Port <= 0 || endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0 ||
+            proxy == null || !proxy.IsAbsoluteUri || proxy.Scheme != Uri.UriSchemeHttp ||
+            !IPAddress.TryParse(proxy.DnsSafeHost, out proxyAddress) || !IPAddress.IsLoopback(proxyAddress) ||
+            proxy.Port <= 0 || proxy.UserInfo.Length != 0 || proxy.PathAndQuery != "/" || proxy.Fragment.Length != 0 ||
+            timeoutMilliseconds <= 0 || timeoutMilliseconds > 10000)
+            return null;
+
+        var started = DateTimeOffset.UtcNow;
+        var elapsed = Stopwatch.StartNew();
+        using (var socket = new Socket(proxyAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp))
+        {
+            var read = Task.Run(() => SampleOverProxy(socket, endpoint, new IPEndPoint(proxyAddress, proxy.Port),
+                started, fixtureCertificate));
+            // Cancel the transport by closing the sole socket when the deadline expires.
+            return read.Wait(timeoutMilliseconds) && elapsed.ElapsedMilliseconds < timeoutMilliseconds ? read.Result : null;
+        }
+    }
+
+    private static ExitSample SampleOverProxy(Socket socket, Uri endpoint, IPEndPoint proxy, DateTimeOffset started,
+        byte[] fixtureCertificate)
+    {
+        var authority = endpoint.Host + ":" + endpoint.Port.ToString(CultureInfo.InvariantCulture);
+        try
+        {
+            socket.Connect(proxy);
+            using (var tunnel = new NetworkStream(socket))
+            {
+                Write(tunnel, "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+                if (!IsOk(ReadHeaders(tunnel)))
+                    return null;
+
+                using (var tls = new SslStream(tunnel, true, (sender, cert, chain, errors) =>
+                    ValidateCertificate(cert, chain, errors, fixtureCertificate)))
+                {
+                    tls.AuthenticateAsClient(endpoint.DnsSafeHost, new X509CertificateCollection(), SslProtocols.Tls12,
+                        checkCertificateRevocation: true);
+                    if (!tls.IsEncrypted || !tls.IsSigned)
+                        return null;
+                    Write(tls, "GET " + endpoint.PathAndQuery + " HTTP/1.1\r\nHost: " + authority +
+                        "\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+                    return ReadSample(tls, started);
+                }
+            }
+        }
+        catch (SocketException) { return null; }
+        catch (IOException) { return null; }
+        catch (AuthenticationException) { return null; }
+        catch (ObjectDisposedException) { return null; }
+    }
+
+    private static void Write(Stream stream, string request)
+    {
+        var bytes = Encoding.ASCII.GetBytes(request);
+        stream.Write(bytes, 0, bytes.Length);
+    }
+
+    private static string[] ReadHeaders(Stream stream)
+    {
+        var bytes = new byte[MaximumHeaderBytes];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            int value = stream.ReadByte();
+            if (value < 0 || value > 126 || (value < 32 && value != 9 && value != 13 && value != 10))
+                return null;
+            bytes[i] = (byte)value;
+            if (i >= 3 && bytes[i - 3] == 13 && bytes[i - 2] == 10 && bytes[i - 1] == 13 && value == 10)
+                return Encoding.ASCII.GetString(bytes, 0, i - 3).Split(new[] { "\r\n" }, StringSplitOptions.None);
+        }
+        return null;
+    }
+
+    private static bool IsOk(string[] headers)
+    {
+        return headers != null && Regex.IsMatch(headers[0], @"\AHTTP/1\.[01] 200(?: [^\r\n]*)?\z");
+    }
+
+    private static bool ValidateCertificate(X509Certificate certificate, X509Chain chain, SslPolicyErrors errors,
+        byte[] fixtureCertificate)
+    {
+        if (fixtureCertificate == null)
+            return errors == SslPolicyErrors.None;
+        if (certificate == null || !certificate.GetRawCertData().SequenceEqual(fixtureCertificate))
+            return false;
+        if (errors == SslPolicyErrors.None)
+            return true;
+
+        // A pinned, self-signed lab leaf may be untrusted by Windows. Preserve every other TLS check.
+        return errors == SslPolicyErrors.RemoteCertificateChainErrors && chain != null &&
+            chain.ChainElements.Count == 1 && chain.ChainStatus.Length == 1 &&
+            chain.ChainStatus[0].Status == X509ChainStatusFlags.UntrustedRoot;
+    }
+
+    private static ExitSample ReadSample(Stream stream, DateTimeOffset started)
+    {
+        var headers = ReadHeaders(stream);
+        if (!IsOk(headers))
+            return null;
+
+        // The LAB endpoint provides one bounded Content-Length. Reject ambiguous framing.
+        int length = -1;
+        foreach (var header in headers.Skip(1))
+        {
+            int colon = header.IndexOf(':');
+            if (colon < 1 || !Regex.IsMatch(header.Substring(0, colon), @"\A[!#$%&'*+.^_`|~0-9A-Za-z-]+\z") ||
+                header.IndexOfAny(new[] { '\r', '\n' }) >= 0)
+                return null;
+            var name = header.Substring(0, colon);
+            if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                (length >= 0 || !Int32.TryParse(header.Substring(colon + 1).Trim(), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out length) || length > MaximumBodyBytes))
+                return null;
+        }
+        if (length <= 0)
+            return null;
+
+        var bytes = new byte[length];
+        for (int offset = 0; offset < length;)
+        {
+            int read = stream.Read(bytes, offset, length - offset);
+            if (read == 0)
+                return null;
+            offset += read;
+        }
+
+        // The narrow schema contains ASCII only, so reject any non-ASCII byte before decoding.
+        for (int i = 0; i < length; i++)
+            if (bytes[i] > 127)
+                return null;
+
+        var match = BodyPattern.Match(Encoding.ASCII.GetString(bytes, 0, length));
+        if (!match.Success || match.Groups[1].Value == match.Groups[3].Value)
+            return null;
+
+        bool ipFirst = match.Groups[1].Value == "ip";
+        var address = ExitPolicy.NormalizeAddress(match.Groups[ipFirst ? 2 : 4].Value);
+        var country = ExitPolicy.NormalizeCountry(match.Groups[ipFirst ? 4 : 2].Value);
+        return address == null || country == null ? null : new ExitSample(address, country, started);
+    }
+}
+#endif

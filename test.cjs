@@ -1,5 +1,7 @@
 const fs=require('fs'),p=require('path'),cp=require('child_process'),D=require('node:sqlite').DatabaseSync,assert=require('assert/strict')
 const {createHash}=require('node:crypto')
+const http=require('node:http'),https=require('node:https'),net=require('node:net')
+const {promisify}=require('node:util')
 const root=fs.mkdtempSync(p.resolve('trial ')),g=p.join(root,'guiConfigs'),b=p.join(root,'binConfigs'),target=p.join(root,'local app'),lab=p.resolve('build/Lab.exe'),real=p.join(target,'Proxina.exe')
 for(const d of [g,b,target])fs.mkdirSync(d)
 fs.writeFileSync(p.join(g,'guiNConfig.json'),'{}')
@@ -173,6 +175,194 @@ assert.equal(releaseExit.status,2)
 assert.equal(releaseExit.stdout,'')
 assert.deepEqual(snapshot(),beforeExitPolicy)
 console.log(`PASS LAB exit policy (${exitCases.length} cases), release command exclusion and unchanged fixtures`)
+
+async function checkExitProbe(){
+  const certificateScript=`
+    $ErrorActionPreference = 'Stop'
+    $key = [System.Security.Cryptography.RSA]::Create(2048)
+    try {
+      $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=Proxina LAB', $key, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+        [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+      $san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+      $san.AddIpAddress([System.Net.IPAddress]::Loopback)
+      $request.CertificateExtensions.Add($san.Build())
+      $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5), [DateTimeOffset]::UtcNow.AddHours(1))
+      try {
+        @{
+          certificate = [Convert]::ToBase64String($cert.RawData)
+          pfx = [Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'fixture'))
+        } | ConvertTo-Json -Compress
+      } finally { $cert.Dispose() }
+    } finally { $key.Dispose() }
+  `
+  const exec=promisify(cp.execFile)
+  const generated=await exec('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',
+    Buffer.from(certificateScript,'utf16le').toString('base64')],{cwd:root,windowsHide:true,timeout:15000})
+  const {certificate,pfx}=JSON.parse(generated.stdout)
+  const pinFile=p.join(root,'exit-fixture.cer'),wrongPin=p.join(root,'different-fixture.cer')
+  const probeLab=p.join(root,'ProbeLab.exe')
+  fs.copyFileSync(lab,probeLab)
+  const pin=Buffer.from(certificate,'base64')
+  fs.writeFileSync(pinFile,pin)
+  pin[pin.length-1]^=1
+  fs.writeFileSync(wrongPin,pin)
+
+  const valid='{"ip":"192.0.2.1","country":"US"}'
+  const requests=[],connects=[],sockets=new Set()
+  let destinationConnections=0,mode='tunnel',sentSlowBody=false,endpointPort
+  const track=socket=>{
+    sockets.add(socket)
+    socket.once('close',()=>sockets.delete(socket))
+    socket.on('error',()=>{})
+    return socket
+  }
+  const destination=https.createServer({pfx:Buffer.from(pfx,'base64'),passphrase:'fixture'},(req,res)=>{
+    requests.push({url:req.url,authorization:req.headers.authorization})
+    res.setHeader('content-type','application/json')
+    switch(req.url){
+      case '/bad-json': return res.end('{"ip":"192.0.2.1","country":')
+      case '/conflict': return res.end('{"ip":"192.0.2.1","country":"US","country":"IR"}')
+      case '/conflict-ip': return res.end('{"ip":"192.0.2.1","ip":"198.51.100.1","country":"US"}')
+      case '/missing': return res.end('{"ip":"192.0.2.1"}')
+      case '/invalid-ip': return res.end('{"ip":"192.0.2.256","country":"US"}')
+      case '/invalid-country': return res.end('{"ip":"192.0.2.1","country":"USA"}')
+      case '/reordered': return res.end(' { "country" : "DE" , "ip" : "2001:db8::1" } ')
+      case '/redirect':
+        res.writeHead(302,{location:'/redirected'})
+        return res.end()
+      case '/auth':
+        res.writeHead(401,{'www-authenticate':'Negotiate, Basic realm="lab"'})
+        return res.end()
+      case '/oversized':
+        res.writeHead(200,{'content-length':2048})
+        return res.end(valid.padEnd(2048))
+      case '/oversized-headers':
+        res.setHeader('x-fixture','x'.repeat(8192))
+        return res.end(valid)
+      case '/truncated':
+        res.writeHead(200,{'content-length':valid.length+1})
+        return res.end(valid)
+      case '/chunked':
+        res.write(valid)
+        return res.end(' '.repeat(1024))
+      case '/slow': {
+        let chunks=0
+        res.setHeader('content-length',valid.length+29)
+        res.write(valid)
+        const timer=setInterval(()=>{
+          if(++chunks===30){
+            clearInterval(timer)
+            sentSlowBody=true
+            res.end()
+          }else res.write(' ')
+        },100)
+        res.once('close',()=>clearInterval(timer))
+        return
+      }
+      default: return res.end(valid)
+    }
+  })
+  destination.on('connection',socket=>{destinationConnections++;track(socket)})
+  const proxy=http.createServer((req,res)=>{res.statusCode=405;res.end()})
+  proxy.on('connection',track)
+  proxy.on('connect',(req,client,head)=>{
+    connects.push({url:req.url,authorization:req.headers['proxy-authorization']})
+    if(mode==='hang')return
+    if(mode==='challenge'){
+      client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\n'+
+        'Proxy-Authenticate: Basic realm="lab"\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    if(req.url!==`127.0.0.1:${endpointPort}`&&req.url!==`localhost:${endpointPort}`){
+      client.destroy()
+      return
+    }
+    const upstream=track(net.connect(endpointPort,'127.0.0.1'))
+    upstream.once('error',()=>client.destroy())
+    upstream.once('close',()=>client.destroy())
+    client.once('close',()=>upstream.destroy())
+    upstream.once('connect',()=>{
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      upstream.write(head)
+      client.pipe(upstream).pipe(client)
+    })
+  })
+  const listen=server=>new Promise((resolve,reject)=>{
+    server.once('error',reject)
+    server.listen(0,'127.0.0.1',()=>resolve(server.address().port))
+  })
+  const close=server=>new Promise(resolve=>server.close(resolve))
+  try{
+    endpointPort=await listen(destination)
+    const proxyPort=await listen(proxy)
+    const proxyUrl=`http://127.0.0.1:${proxyPort}`
+    const probeArgs=(route,{host='127.0.0.1',certificate=pinFile,timeout=4000,proxyAddress=proxyUrl}={})=>
+      ['--test-exit-probe',`https://${host}:${endpointPort}${route}`,proxyAddress,String(timeout),
+        ...(certificate?[certificate]:[])]
+    const beforeProbe=snapshot()
+    async function probe(route,expected,options){
+      const {stdout,stderr}=await exec(probeLab,probeArgs(route,options),{cwd:root,windowsHide:true,timeout:12000})
+      assert.equal(stderr,'',route)
+      assert.equal(stdout.trimEnd(),expected,route)
+    }
+    await probe('/positive','Sampled')
+    assert.equal(connects.length,1)
+    assert.equal(destinationConnections,1)
+    assert.deepEqual(requests.map(r=>r.url),['/positive'])
+    await probe('/reordered','Sampled')
+
+    const beforeBadTls=requests.length,beforeBadTlsConnections=destinationConnections
+    await probe('/untrusted','Unknown',{certificate:null})
+    await probe('/wrong-pin','Unknown',{certificate:wrongPin})
+    await probe('/wrong-name','Unknown',{host:'localhost'})
+    assert.equal(requests.length,beforeBadTls)
+    assert(destinationConnections>=beforeBadTlsConnections+3,'TLS rejection must exercise the destination')
+
+    for(const route of ['/bad-json','/conflict','/conflict-ip','/missing','/invalid-ip','/invalid-country',
+      '/redirect','/auth','/oversized','/oversized-headers','/truncated','/chunked']){
+      const beforeRequest=requests.length
+      await probe(route,'Unknown')
+      assert.deepEqual(requests.slice(beforeRequest).map(r=>r.url),[route])
+    }
+    let startTime=performance.now()
+    await probe('/slow','Unknown',{timeout:1000})
+    assert(requests.some(r=>r.url==='/slow'))
+    assert(!sentSlowBody&&performance.now()-startTime<3000,'response must stop within the overall deadline')
+    mode='challenge'
+    const beforeChallenge=connects.length,beforeChallengeDestination=destinationConnections
+    await probe('/proxy-auth','Unknown')
+    assert.equal(connects.length,beforeChallenge+1)
+    assert.equal(destinationConnections,beforeChallengeDestination)
+    assert(connects.every(r=>r.authorization===undefined))
+    assert(requests.every(r=>r.authorization===undefined))
+
+    mode='hang'
+    const beforeHang=connects.length
+    startTime=performance.now()
+    await probe('/proxy-timeout','Unknown',{timeout:600})
+    assert(connects.length>beforeHang&&performance.now()-startTime<3000,'proxy timeout must be bounded')
+    const beforeInvalidProxy=connects.length
+    await probe('/invalid-proxy','Unknown',{proxyAddress:`https://127.0.0.1:${proxyPort}`})
+    assert.equal(connects.length,beforeInvalidProxy)
+
+    for(const socket of sockets)socket.destroy()
+    await close(proxy)
+    const beforeStoppedProxy=destinationConnections
+    await probe('/stopped-proxy','Unknown',{timeout:1000})
+    await assert.rejects(exec(real,probeArgs('/release'),{cwd:root,windowsHide:true,timeout:12000}),error=>{
+      assert.equal(error.code,2)
+      assert.equal(error.stdout,'')
+      return true
+    })
+    assert.equal(destinationConnections,beforeStoppedProxy,'destination saw a direct retry')
+    assert.deepEqual(snapshot(),beforeProbe)
+    console.log('PASS LAB HTTPS proxy sample, TLS, JSON, bounds, no credentials or direct retry, and address-free output')
+  }finally{
+    for(const socket of sockets)socket.destroy()
+    await Promise.all([close(proxy),close(destination)])
+  }
+}
 const subscriptions=()=>db.prepare('SELECT Id, Remarks FROM SubItem ORDER BY Id').all()
 const originalSubscriptions=subscriptions()
 function checkPreview(folder){
@@ -276,8 +466,10 @@ async function poll(description,check){
   }
 }
 fs.writeFileSync(p.join(target,'native-only.txt'),'1')
+;(async()=>{
+await checkExitProbe()
 const child=cp.spawn(real,['--watch'],{windowsHide:true})
-;(async()=>{try{
+try{
 setActiveRules(originalRules)
 await poll('watcher applies the original rules',()=>checkXrayRules(xrayFiles,managedXrayRules))
 const temporaryDomain=['domain:lifecycle.example.org']

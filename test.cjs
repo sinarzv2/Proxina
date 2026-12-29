@@ -27,6 +27,30 @@ add(13,'mode: rule\nmixed-port: 39110\nrules:\n  - MATCH,REJECT\n')
 const run=(exe,args)=>{let o=cp.spawnSync(exe,args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:12000});if(o.status!==0)console.log(o.status,o.stderr,o.stdout);return o.status}
 const previewLog=p.join(target,'preview.log')
 fs.copyFileSync(p.resolve('build/Proxina-Setup.exe'),real)
+const reloadCases=[
+  ['100-200','100-200',1,false,'Pending'],
+  ['100-200','100-200',1,true,'Pending'],
+  ['100-200','100-200',0,true,'Unknown'],
+  ['100-200','100-201',1,false,'Changed'],
+  ['100-200','100-201',-1,false,'Changed'],
+  ['','100-200',1,false,'Started'],
+  ['','100-200',0,true,'Started'],
+  ['100-200','',1,false,'Pending'],
+  ['100-200','',-1,false,'Unknown'],
+  ['','',1,true,'Pending'],
+  ['','',-1,true,'Unknown']
+]
+for(const [before,after,deadlineOffset,served,verdict] of reloadCases){
+  const result=cp.spawnSync(lab,['--test-reload-evidence',before,after,String(deadlineOffset),String(served)],
+    {cwd:root,windowsHide:true,encoding:'utf8',timeout:12000})
+  assert.ifError(result.error)
+  assert.equal(result.status,0,result.stderr)
+  assert.equal(result.stdout.trimEnd(),`Served=${served?'True':'False'} core=${before} -> ${after} verdict=${verdict}`)
+}
+const releaseReload=cp.spawnSync(real,['--test-reload-evidence','100','101','1','false'],{cwd:root,windowsHide:true,timeout:12000})
+assert.ifError(releaseReload.error)
+assert.equal(releaseReload.status,2)
+console.log('PASS LAB reload evidence transitions, timeout and served-only cases')
 const snapshot=()=>fs.readdirSync(root,{recursive:true,withFileTypes:true}).map(entry=>{
   const path=p.join(entry.parentPath,entry.name)
   const hash=entry.isFile()&&path!==previewLog?createHash('sha256').update(fs.readFileSync(path)).digest('hex'):null

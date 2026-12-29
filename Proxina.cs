@@ -348,6 +348,7 @@ partial class Proxina {
  static System.Net.Sockets.TcpListener server;
  static string ticket,token,before;
  static DateTime started,settle=DateTime.MaxValue;
+ const int reloadTimeoutSeconds=110;
  static volatile bool served;
  static string journal {get{return Path.Combine(Path.GetDirectoryName(log),"local-reload.txt");}}
  static void Record(string message){
@@ -391,6 +392,17 @@ partial class Proxina {
  string key="Subid='"+ticket+"' AND IsSub=1 AND Remarks='Proxina-Reload-Temporary' AND Address='127.0.0.1' AND Port=1";
  Sql("BEGIN IMMEDIATE; DELETE FROM ProfileItem WHERE "+key+";"+(all?" DELETE FROM SubItem WHERE Id='"+ticket+"' AND Url LIKE 'http://127.0.0.1:%/"+token+"';":"")+" COMMIT;",true);
  }
+ enum ReloadVerdict {Changed,Started,Pending,Unknown}
+ static ReloadVerdict ClassifyReload(string before,string after,DateTime now,DateTime deadline){
+ if(!String.IsNullOrEmpty(after)){
+ if(String.IsNullOrEmpty(before))return ReloadVerdict.Started;
+ if(!String.Equals(before,after,StringComparison.Ordinal))return ReloadVerdict.Changed;
+ }
+ return now<deadline?ReloadVerdict.Pending:ReloadVerdict.Unknown;
+ }
+ static string ReloadEvidence(string before,string after,DateTime now,DateTime deadline,bool requestServed){
+ return "Served="+requestServed+" core="+before+" -> "+after+" verdict="+ClassifyReload(before,after,now,deadline);
+ }
  static void CheckSchedule(){
  if(!armed && File.Exists(journal)){
  var saved=File.ReadAllText(journal).Split(',');
@@ -403,9 +415,11 @@ partial class Proxina {
  if(served && Sql("SELECT 1 FROM ProfileItem WHERE Subid='"+ticket+"' LIMIT 1")=="1")ClearTemporary(false);
  if(served && settle==DateTime.MaxValue)settle=now.AddSeconds(20);
  string updated=Sql("SELECT UpdateTime FROM SubItem WHERE Id='"+ticket+"'");
- if(updated!="0" || (reloaded&&!served) || now>settle || (now-started).TotalSeconds>110){
+ if(updated!="0" || (reloaded&&!served) || now>settle || (now-started).TotalSeconds>reloadTimeoutSeconds){
  ClearTemporary(true);server.Stop();armed=false;File.Delete(journal);
- Record("Local request complete. Served="+served+" core="+before+" -> "+core);
+ var deadline=started.AddSeconds(reloadTimeoutSeconds);
+ if(settle<deadline)deadline=settle;
+ Record("Local request complete. "+ReloadEvidence(before,core,now,deadline,served));
  refreshCore=true;
  }
  }

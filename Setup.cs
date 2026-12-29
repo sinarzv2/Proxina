@@ -118,6 +118,14 @@ partial class Proxina {
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}
  if(args[0]=="--once" && args.Length==2){Run(new[]{ResolveFolder(args[1]),"--once"});return;}
 #if LAB
+ if(args[0]=="--test-reload-evidence"&&args.Length==5){
+ int deadlineOffset;bool requestServed;
+ if(Int32.TryParse(args[3],out deadlineOffset)&&Boolean.TryParse(args[4],out requestServed)){
+ var now=new DateTime(2000,1,1);
+ Console.WriteLine(ReloadEvidence(args[1],args[2],now,now.AddSeconds(deadlineOffset),requestServed));
+ return;
+ }
+ }
  if(args[0]=="--test-install"){Home=Path.GetFullPath(args[2]);Install(args[1],false,true,true,true);Shortcut(Path.Combine(Home,"Lab.lnk"),"--watch");return;}
  if(args[0]=="--test-restore"){Environment.ExitCode=Restore(ResolveFolder(args[1]));return;}
 #endif

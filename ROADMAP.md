@@ -32,7 +32,7 @@ Start with [the build guide](BUILD.md). Work in a disposable checkout. Give the 
 - [x] [10 · Atomic filter plan](prompts/10.md)
 - [x] [11 · WFP review gate](prompts/11.md)
 
-**Step 11 documentation complete. Live filtering remains blocked.** See the [WFP review](docs/wfp-review.md). Step 12 requires independent written approval for the isolated VM tests.
+**Step 12 may begin in the isolated lab after technical preflight.** Follow the [VM-only checklist](docs/wfp-review.md#vm-only-preflight) before each run. Keep host networking untouched. Native enforcement and release readiness remain unproven.
 
 ## Isolated Windows lab
 

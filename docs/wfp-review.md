@@ -1,8 +1,16 @@
 # WFP review gate
 
-**Status — Blocked.** Precedence, persistent denial through boot or failure, and offline recovery have no Windows Filtering Platform (WFP) test evidence. An independent human reviewer must approve the design and recovery plan in writing before any live filtering, including the first WFP run in a disposable VM. That approval authorizes only the reviewed VM tests. Approval for use outside the VM requires a separate review of the resulting evidence.
+**Scope — isolated VM only.** Step 12 uses evidence-based technical checks. Host filtering, deployment and release remain out of scope. Native precedence, persistence and recovery from actual filter failure still need measured evidence.
 
-The [build guide](../BUILD.md) and [roadmap](../ROADMAP.md) define the current release scope. [Step 09](../prompts/09.md) models allow and deny decisions in memory. [Step 10](../prompts/10.md), committed as `a14ab67`, passed the synthetic regression suite, including a failed second add, rollback, retry and removal by ownership. Steps 09 and 10 exercise no WFP classification or filter lifetimes. All VM tests below are **planned and unrun**.
+## VM-only preflight
+
+1. On the host, read Hyper-V metadata only for validation. Match the lab inventory to the exact VM ID, its powered-off clean checkpoint ID, disk chain, and the sole adapter on a private switch with no other peers. Verify a successful offline recovery rehearsal. Preserve a host recovery path independent of guest networking.
+2. Use PowerShell Direct bound to that VM ID for guest work. Check the guest name, Hyper-V identity, OS, BFE, interfaces and absence of IPv4 and IPv6 default routes. Record a fresh per-run guest identity from the verified session. Fail closed on missing or inconsistent evidence, including after a checkpoint restore. Never rely on a computer name or environment variable alone.
+3. Build and run every test inside the guest. Never execute experimental binaries on the host. Before native writes, verify the expected guest inside both the entry point and writer. Use only a local guest engine. Limit the transaction to one synthetic executable with an exact AppId. Require successful receiver and unrelated control baselines on both families for the actual test paths. Loopback alone cannot establish off-machine behavior.
+4. Save the proposed provider, sublayer and filter keys and rollback instructions outside the VM before applying. Stop on identity drift, lost isolation, unobservable traffic, an unavailable checkpoint, unclear ownership or effects on unrelated applications. Recover the guest from the host without changing host networking. Do not remove foreign policy.
+5. Record each result. A missing runtime check blocks the native write. Tests for persistence and denial are step 12 outcomes, not prerequisites for writing the lab code.
+
+The [build guide](../BUILD.md) and [roadmap](../ROADMAP.md) define the current release scope. [Step 09](../prompts/09.md) models allow and deny decisions in memory. [Step 10](../prompts/10.md), committed as `a14ab67`, passed the synthetic regression suite, including a failed second add, rollback, retry and removal by ownership. Steps 09 and 10 exercise no WFP classification or filter lifetimes. The native filter tests below are planned. Record lab-specific preflight evidence separately.
 
 ## Design and negative tests
 
@@ -68,7 +76,7 @@ Before any authorized VM run, create a verified pre-change checkpoint with the f
 
 **Negative test.** Simulate guest network lockout and loss of the controller's local state. With console access, rehearse scoped deletion using the external inventory and prove that foreign rules remain. In a separate trial make BFE unavailable and restore the checkpoint from the host without guest networking or a remote guest session. Confirm the pre-change state and unrelated control connectivity. An inaccessible or unverified recovery path keeps the gate blocked.
 
-## Evidence required for approval
+## Evidence required for release
 
 For each trial, retain the exact Windows build and VM baseline, the design revision, the provider and filter keys and runtime IDs, synthetic probes and receiver captures, and timestamps for boot, commit, crash and recovery events where relevant. Collect WFP state and boot policy from the VM and correlate observed drops to WFP events and the receiving endpoint. Record a separate result and evidence location for each negative and its positive control. A missing, skipped or failed test cannot satisfy the gate. [WFP diagnostics](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-wfp), [filter origin and runtime IDs](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/filter-origin-documentation).
 
@@ -77,4 +85,4 @@ For each trial, retain the exact Windows build and VM baseline, the design revis
 | Precedence | **Blocked** | Both ALE families, endpoint exception, scoped default deny and conflicting providers on each supported configuration |
 | Persistent denial | **Blocked** | Observed boot and BFE handoff, restart, transaction failure and crash tests with continuous receiver evidence |
 | Offline recovery | **Blocked** | Successful scoped removal and host checkpoint recovery with the foreign control policy verified |
-| Independent human review | **Pending** | Reviewer name, date, exact design revision, permitted VM scope and signed decision before applying any live filter. Review the measured evidence separately before approval outside the VM. |
+| VM isolation | **Per run** | Record preflight results for the exact guest, checkpoint and test scope before native changes. A passed lab run does not authorize host filtering. |

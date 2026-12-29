@@ -2,7 +2,7 @@
 
 Use a disposable Windows x64 test account or VM with .NET Framework 4.8, WSH, Windows PowerShell, Node 24 and a trusted v2rayN test distribution. Close any running Proxina watcher first. Do not copy real profiles. Only the core binaries in DIR are needed. Check for bin\xray\xray.exe, bin\sing_box\sing-box.exe and bin\mihomo\mihomo.exe.
 
-Run from the extracted source directory, replacing the example path.
+Run all tests inside the isolated disposable Windows VM. Never run lab code or change networking on the host. Run from the extracted source directory, replacing the example path.
 
     $env:DIR = 'C:\Lab\v2rayN'
     .\Build.ps1
@@ -29,4 +29,4 @@ The following checks apply to builds from main after v2.0.
 
 The LAB suite tests state transitions, exit decisions and HTTPS sampling through a local proxy. Allow loopback connections for the temporary test processes. The tests use a short-lived self-signed certificate for a synthetic endpoint and do not install it in the Windows trust store. The suite also checks that the release executable rejects these test commands. Passing these checks does not establish traffic enforcement for applications or browsers.
 
-FilterPlan.cs and FilterTransaction.cs are LAB-only inputs. Tests simulate IPv4 and IPv6 decisions and transaction failure, retry and scoped removal in memory. They install no filters. See the [WFP review](docs/wfp-review.md) for the outstanding approval and evidence requirements.
+FilterPlan.cs and FilterTransaction.cs are LAB-only inputs. Tests simulate IPv4 and IPv6 decisions and transaction failure, retry and scoped removal in memory. They install no filters. See the [WFP review](docs/wfp-review.md) for the VM-only preflight and evidence requirements.

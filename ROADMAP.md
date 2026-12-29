@@ -19,9 +19,9 @@ Start with [the build guide](BUILD.md). Work in a disposable checkout. Give the 
 
 - [x] [01 · Provider independence](prompts/01.md)
 - [x] [02 · Rule lifecycle](prompts/02.md)
-- [ ] [03 · Port validation](prompts/03.md)
-- [ ] [04 · Read-only preview](prompts/04.md)
-- [ ] [05 · Reload evidence](prompts/05.md)
+- [x] [03 · Port validation](prompts/03.md)
+- [x] [04 · Read-only preview](prompts/04.md)
+- [x] [05 · Reload evidence](prompts/05.md)
 
 ## Protection model and review
 

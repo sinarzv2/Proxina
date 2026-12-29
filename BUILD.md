@@ -9,10 +9,18 @@ Run from the extracted source directory, replacing the example path.
     .\Build.ps1 -Lab
     node .\test.cjs
 
-Expect six PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
+Expect nine PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
 
 Build.ps1 lists each C# input explicitly. Keep extra laboratory tools out of the release target. Run one step at a time and preserve a known-good copy before each change.
 
 ## Package locally
 
 Run .\Package.ps1 in a clean source checkout. It writes the distribution ZIP and a staging directory under dist. Publish the distribution ZIP and its matching release installer with SHA-256 checksums. Inspect the file list and compare the included SHA256.txt against the extracted files before sharing.
+
+## Routing checks on main
+
+The following checks apply to builds from main after v2.0.
+
+- Omit Port for an unrestricted rule. An explicit empty, null or malformed Port causes the entire rule to be skipped.
+- Run the release executable with `--preview "<path to guiConfigs>"` in a writable test directory. Wait for the process to exit and use preview.log beside the executable only after exit code 0. A failed run can leave an older report in place. If an open SQLite WAL database prevents read-only access, close the application holding it and retry. Leave database sidecar files intact.
+- The LAB suite checks reload diagnostics against simulated core IDs and deadlines. A served request alone does not establish a core change. These tests do not trigger a real reload.

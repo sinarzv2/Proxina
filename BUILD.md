@@ -9,10 +9,10 @@ Run from the extracted source directory, replacing the example path.
     .\Build.ps1 -Lab
     node .\test.cjs
 
-Expect four PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
+Expect six PASS lines and exit 0. Trials use generated SQLite data and leave a trial directory for local inspection. LAB installation redirects the app and shortcut to this directory. The test copies the release executable into the trial for sync and watcher checks. It does not exercise real sign-in, UI clicks or the subscription timer. Never ship Lab.exe or trial data. Package only build\Proxina-Setup.exe for end users.
 
 Build.ps1 lists each C# input explicitly. Keep extra laboratory tools out of the release target. Run one step at a time and preserve a known-good copy before each change.
 
 ## Package locally
 
-Run .\Package.ps1 in a clean source checkout. It writes the distribution ZIP and a staging directory under dist. Distribute only the ZIP. Inspect the file list and compare the included SHA256.txt against the extracted files before sharing.
+Run .\Package.ps1 in a clean source checkout. It writes the distribution ZIP and a staging directory under dist. Publish the distribution ZIP and its matching release installer with SHA-256 checksums. Inspect the file list and compare the included SHA256.txt against the extracted files before sharing.

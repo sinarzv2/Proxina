@@ -8,6 +8,10 @@ Proxina combines *proxy* and *Sina*. Manage compatible routing rules in one plac
 
 ## Get started
 
+[Download Proxina 2.0 for Windows x64](https://github.com/sinarzv2/Proxina/releases/download/v2.0/Proxina-2-Windows-x64.zip) · [Standalone installer](https://github.com/sinarzv2/Proxina/releases/download/v2.0/Proxina-Setup.exe) · [Release notes and checksums](https://github.com/sinarzv2/Proxina/releases/tag/v2.0)
+
+The full ZIP includes both installation guides. For the standalone installer, use the SHA256SUMS.txt file on the release page.
+
 If you cloned this repository, run `.\Package.ps1` from Windows PowerShell at the repository root. Open `dist\Proxina-2-Windows-x64.zip` and extract it before installation. If you already have this ZIP, skip the build. Open the HTML guides locally after downloading them.
 
 **Protection status** — Claude Code, desktop and browser safeguards are [planned](ROADMAP.md#protection-contract). This version cannot prevent an application from using an Iranian exit IP.

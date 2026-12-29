@@ -1,6 +1,6 @@
 # Proxina roadmap
 
-All tasks below are proposed work. Version 2.0 ships routing synchronization only.
+Checked tasks have passed synthetic regression tests. Unchecked tasks are planned. Version 2.0 ships routing synchronization only.
 
 ## Protection contract
 
@@ -17,8 +17,8 @@ Start with [the build guide](BUILD.md). Work in a disposable checkout. Give the 
 
 ## Routing reliability
 
-- [ ] [01 · Provider independence](prompts/01.md)
-- [ ] [02 · Rule lifecycle](prompts/02.md)
+- [x] [01 · Provider independence](prompts/01.md)
+- [x] [02 · Rule lifecycle](prompts/02.md)
 - [ ] [03 · Port validation](prompts/03.md)
 - [ ] [04 · Read-only preview](prompts/04.md)
 - [ ] [05 · Reload evidence](prompts/05.md)

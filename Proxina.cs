@@ -85,11 +85,18 @@ partial class Proxina {
  return parts.Length==1 || (Int32.TryParse(parts[1],out n)&&n>=0&&n<=(parts[0].Contains(":")?128:32));
  }
 
- static List<string> Files(){
+ static List<string> Files(bool preview=false,Uri immutable=null){
  var result=new List<string>();IntPtr db,err;
- int rc=sqlite3_open_v2(Encoding.UTF8.GetBytes(Path.Combine(dir,"guiNDB.db")+"\0"),out db,1,IntPtr.Zero);
+ string database=immutable==null?Path.Combine(dir,"guiNDB.db"):immutable.AbsoluteUri+"?immutable=1";
+ const int readOnly=1,openUri=0x40;
+ int rc=sqlite3_open_v2(Encoding.UTF8.GetBytes(database+"\0"),out db,immutable==null?readOnly:readOnly|openUri,IntPtr.Zero);
  try{
  if(rc!=0)throw new IOException();
+ if(preview){
+ rc=sqlite3_exec(db,"PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY",null,IntPtr.Zero,out err);
+ if(err!=IntPtr.Zero)sqlite3_free(err);
+ if(rc!=0)throw new IOException();
+ }
  domains=LoadRule(db);omitted=0;
  types.Clear();
  string sql="SELECT DISTINCT Address,coalesce(CoreType,2) FROM ProfileItem WHERE ConfigType=2 AND coalesce(CoreType,2) IN (1,2,13,24)";
@@ -105,6 +112,34 @@ partial class Proxina {
  if(rc!=0) throw new IOException();
  return result;
  }finally{if(db!=IntPtr.Zero)sqlite3_close(db);}
+ }
+ static List<string> PreviewFiles(){
+ string path=Path.Combine(dir,"guiNDB.db");
+ var uri=new Uri(path);
+ // Immutable opening avoids WAL sidecars. Use it only while write handles
+ // are excluded and there is no journal data SQLite would need to recover.
+ FileStream stable=null;
+ try{stable=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);}
+ catch(IOException){}
+ using(stable){
+ if(stable!=null&&!uri.IsUnc&&!File.Exists(path+"-wal")&&!File.Exists(path+"-shm")&&!File.Exists(path+"-journal"))
+ return Files(true,uri);
+ }
+ return Files(true);
+ }
+ static int Preview(string folder){
+ dir=folder;
+ var files=PreviewFiles();
+ int wouldUpdate=0,unsupported=0,errors=0;
+ foreach(string file in files)try{
+ string raw=ReadCustomFile(file);
+ bool converted;
+ if(Transform(raw,types[file],out converted)!=raw)wouldUpdate++;
+ }catch(NotSupportedException){unsupported++;}catch(ArgumentException){unsupported++;}catch(Exception){errors++;}
+ File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview.log"),
+ "EligibleRules="+domains.Length+" filtered="+ignored+" skippedMappings="+omitted+
+ " customProfiles="+files.Count+" wouldUpdate="+wouldUpdate+" unsupported="+unsupported+" errors="+errors+Environment.NewLine);
+ return errors==0?0:1;
  }
  static string runtime; static Dictionary<string,DateTime> recent=new Dictionary<string,DateTime>();
  static Dictionary<string,int> types=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
@@ -239,9 +274,12 @@ partial class Proxina {
  File.WriteAllText(path+".hash",hash(next));
  }
 
- static bool Fix(string file,string expected=null){
+ static string ReadCustomFile(string file){
  if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException();
- string raw=File.ReadAllText(file);
+ return File.ReadAllText(file);
+ }
+ static bool Fix(string file,string expected=null){
+ string raw=ReadCustomFile(file);
  if(expected!=null && raw!=expected)return false;
  int kind;
  if(expected==null)kind=types[file];

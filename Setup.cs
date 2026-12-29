@@ -107,6 +107,12 @@ partial class Proxina {
  f.Controls.AddRange(new Control[]{title,label,box,browse,start,flat,reload,info,install,view,remove});Application.Run(f);
  }
  [STAThread]static void Main(string[] args){
+ if(args.Length>0&&args[0]=="--preview"){
+ if(args.Length!=2){Environment.ExitCode=2;return;}
+ try{Environment.ExitCode=Preview(ResolveFolder(args[1]));}
+ catch(Exception){Environment.ExitCode=1;}
+ return;
+ }
  try{
  if(args.Length==0){Ui();return;}
  if(args[0]=="--watch"){Home=AppDomain.CurrentDomain.BaseDirectory;Run(new[]{ResolveFolder(Existing())});return;}

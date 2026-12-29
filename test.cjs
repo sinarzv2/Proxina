@@ -1,15 +1,17 @@
 const fs=require('fs'),p=require('path'),cp=require('child_process'),D=require('node:sqlite').DatabaseSync,assert=require('assert/strict')
+const {createHash}=require('node:crypto')
 const root=fs.mkdtempSync(p.resolve('trial ')),g=p.join(root,'guiConfigs'),b=p.join(root,'binConfigs'),target=p.join(root,'local app'),lab=p.resolve('build/Lab.exe'),real=p.join(target,'Proxina.exe')
 for(const d of [g,b,target])fs.mkdirSync(d)
 fs.writeFileSync(p.join(g,'guiNConfig.json'),'{}')
-const db=new D(p.join(g,'guiNDB.db'),{timeout:3000})
+const dbPath=p.join(g,'guiNDB.db')
+let db=new D(dbPath,{timeout:3000})
 db.exec('CREATE TABLE RoutingItem(Id text, Remarks text, RuleSet text,IsActive integer);CREATE TABLE ProfileItem(Address text,CoreType integer,ConfigType integer,Subid text)')
+db.exec('CREATE TABLE SubItem(Id text, Remarks text)')
+db.prepare('INSERT INTO SubItem VALUES(?,?)').run('synthetic-sub-a','Fixture subscription')
 const insert=db.prepare('INSERT INTO RoutingItem values(?,?,?,?)')
 const originalRules=[{Domain:['domain:example.org'],OutboundTag:'direct',Enabled:true},{Domain:['full:ads.example.net'],OutboundTag:'block',Enabled:true},{Domain:['domain:remote.example.net'],OutboundTag:'proxy',Enabled:true},{Domain:['domain:disabled.example.net'],OutboundTag:'direct',Enabled:false},{Ip:['10.0.0.0/8'],OutboundTag:'direct',Enabled:true}]
 insert.run('alpha','Personal',JSON.stringify(originalRules),1)
 insert.run('otherId','Another',JSON.stringify([{Domain:['domain:new.example.com'],OutboundTag:'direct',Enabled:true}]),0)
-const updateRuleSet=db.prepare('UPDATE RoutingItem SET RuleSet=? WHERE Id=? AND IsActive=1')
-const setActiveRules=rules=>assert.equal(updateRuleSet.run(JSON.stringify(rules),'alpha').changes,1)
 const files=[]
 function add(k,raw,subid='random-sub'){
 let name=require('crypto').randomUUID()+(k===13?'.yaml':'.json'),f=p.join(g,name)
@@ -23,6 +25,43 @@ add(2,x,'')
 add(24,JSON.stringify({outbounds:[{type:'direct',tag:'base'}]}))
 add(13,'mode: rule\nmixed-port: 39110\nrules:\n  - MATCH,REJECT\n')
 const run=(exe,args)=>{let o=cp.spawnSync(exe,args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:12000});if(o.status!==0)console.log(o.status,o.stderr,o.stdout);return o.status}
+const previewLog=p.join(target,'preview.log')
+fs.copyFileSync(p.resolve('build/Proxina-Setup.exe'),real)
+const snapshot=()=>fs.readdirSync(root,{recursive:true,withFileTypes:true}).map(entry=>{
+  const path=p.join(entry.parentPath,entry.name)
+  const hash=entry.isFile()&&path!==previewLog?createHash('sha256').update(fs.readFileSync(path)).digest('hex'):null
+  return [p.relative(root,path),hash]
+}).filter(([path])=>path!==p.relative(root,previewLog)).sort()
+const subscriptions=()=>db.prepare('SELECT Id, Remarks FROM SubItem ORDER BY Id').all()
+const originalSubscriptions=subscriptions()
+function checkPreview(folder){
+  const before=snapshot()
+  assert.equal(run(real,['--preview',folder]),0)
+  assert.equal(fs.readFileSync(previewLog,'utf8').trimEnd(),
+    'EligibleRules=4 filtered=0 skippedMappings=3 customProfiles=5 wouldUpdate=5 unsupported=0 errors=0')
+  assert.deepEqual(snapshot(),before)
+}
+checkPreview(root)
+assert.deepEqual(subscriptions(),originalSubscriptions)
+const beforePreview=snapshot()
+const previewBytes=fs.readFileSync(previewLog)
+for(const args of [['--preview',p.join(root,'missing folder')],['--preview']]){
+  const result=cp.spawnSync(real,args,{cwd:root,windowsHide:true,timeout:12000})
+  assert.ifError(result.error)
+  assert(result.status>0)
+  assert.deepEqual(fs.readFileSync(previewLog),previewBytes)
+  assert.deepEqual(snapshot(),beforePreview)
+}
+assert.equal(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode,'wal')
+db.close()
+assert(!fs.existsSync(dbPath+'-wal')&&!fs.existsSync(dbPath+'-shm'))
+checkPreview(g)
+db=new D(dbPath,{timeout:3000})
+assert.deepEqual(subscriptions(),originalSubscriptions)
+assert.equal(db.prepare('PRAGMA journal_mode=DELETE').get().journal_mode,'delete')
+console.log('PASS read-only preview counts, identical fixture and database hashes, and invalid path rejection')
+const updateRuleSet=db.prepare('UPDATE RoutingItem SET RuleSet=? WHERE Id=? AND IsActive=1')
+const setActiveRules=rules=>assert.equal(updateRuleSet.run(JSON.stringify(rules),'alpha').changes,1)
 assert.equal(run(lab,['--test-install',g,target]),0)
 fs.copyFileSync(p.resolve('build/Proxina-Setup.exe'),real)
 const once=()=>assert.equal(run(real,['--once',g]),0)

@@ -179,6 +179,89 @@ function Send-ProxyCommand($Process,$Command) {
     $Process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $Process.StandardInput.BaseStream.Flush()
 }
+function Confirm-LaunchReceiverEmpty($Proxy,$Sink) {
+    if($Sink.Pending()){throw 'Unexpected delivery to the launch receiver'}
+    if($Proxy -and (Get-NetTCPConnection -OwningProcess $Proxy.Id -ErrorAction Stop |
+        Where-Object { $_.LocalPort -eq 38113 -and $_.State -in 'SynReceived','Established','CloseWait' })){
+        throw 'Unexpected first connection to the relay'
+    }
+}
+function Invoke-ControlledLaunch($Proxy,$Sink,[string]$Scenario) {
+    $mode=if($Scenario -eq 'JobFailure'){'reject-job'}else{'run'}
+    $psi=[Diagnostics.ProcessStartInfo]::new("$root\Launcher.exe",$mode)
+    $psi.UseShellExecute=$false
+    $psi.CreateNoWindow=$true
+    $psi.RedirectStandardInput=$true
+    $psi.RedirectStandardOutput=$true
+    $psi.RedirectStandardError=$true
+    $child=$null
+    $controller=[Diagnostics.Process]::Start($psi)
+    try {
+        if($Scenario -eq 'UnknownReady'){
+            Send-ProxyCommand $controller 'Unknown'
+        }else{
+            if($Proxy){Confirm-Listener $Proxy}
+            Send-ProxyCommand $controller "Ready $Run"
+        }
+        if($Scenario -in 'UnknownReady','UnknownCoverage','JobFailure'){
+            if(!$controller.WaitForExit(9000) -or $controller.ExitCode -ne 1){
+                throw "Expected blocked launch for $Scenario"
+            }
+            $expected=switch($Scenario){
+                UnknownReady {'Missing Ready'}
+                UnknownCoverage {'Coverage verification failed'}
+                JobFailure {'Create suspended process in the job'}
+            }
+            if($controller.StandardOutput.ReadToEnd() -or
+                $controller.StandardError.ReadToEnd() -notlike "*$expected*"){
+                throw "Unexpected blocker for $Scenario"
+            }
+        }else{
+            $line=$controller.StandardOutput.ReadLineAsync()
+            if(!$line.Wait(9000) -or $line.Result -notmatch '^SUSPENDED (\d+)$'){
+                throw 'Expected a job-owned suspended process'
+            }
+            $child=[Diagnostics.Process]::GetProcessById([int]$Matches[1])
+            # The launcher supplies the fixed image path to CreateProcess.
+            # Keep the exact process handle open across controller exit.
+            if(!$child.Handle -or $child.HasExited){throw 'Suspended client already exited'}
+            Confirm-LaunchReceiverEmpty $Proxy $Sink
+            if($Scenario -eq 'Crash'){
+                $controller.Kill()
+                if(!$controller.WaitForExit(5000) -or !$child.WaitForExit(5000)){
+                    throw 'Closing the job did not stop the suspended client'
+                }
+                Confirm-Listener $Proxy
+            }else{
+                Confirm-Listener $Proxy
+                Send-ProxyCommand $controller "Resume $Run"
+                if(!$controller.WaitForExit(15000)){throw 'Controlled launch timed out after admission'}
+                if($controller.ExitCode -ne 0){
+                    $detail=$controller.StandardError.ReadToEnd().Trim()
+                    throw "Controlled launch exited $($controller.ExitCode) after admission. $detail"
+                }
+                Send-ProxyCommand $Proxy relay
+                Read-ProxyState $Proxy RELAYED
+                if(!$Sink.Pending()){throw 'Missing first request through the relay'}
+                $peer=$Sink.AcceptTcpClient()
+                try {
+                    $peer.ReceiveTimeout=2000
+                    if($peer.GetStream().ReadByte() -ne 42){throw 'Controlled launch payload mismatch'}
+                }finally{$peer.Dispose()}
+            }
+        }
+        Confirm-LaunchReceiverEmpty $Proxy $Sink
+        if(Get-CimInstance Win32_Process -Filter "Name='Managed.exe'" |
+            Where-Object ExecutablePath -eq "$root\Managed.exe"){
+            throw "Surviving managed process after $Scenario"
+        }
+        Write-Output "PASS controlled launch $Scenario"
+    }finally{
+        if(!$controller.HasExited){$controller.Kill(); $controller.WaitForExit(5000)|Out-Null}
+        $controller.Dispose()
+        if($child){$child.Dispose()}
+    }
+}
 function Confirm-Substitute {
     $other=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,38113)
     $other.ExclusiveAddressUse=$true
@@ -229,7 +312,12 @@ function Invoke-LeaseScenario([string]$Scenario) {
                 $peer=$sink.AcceptTcpClient()
                 try{$peer.ReceiveTimeout=2000;if($peer.GetStream().ReadByte() -ne 42){throw 'Relay payload mismatch'}}finally{$peer.Dispose()}
                 Write-Output "PASS $Scenario exclusive TCP relay and direct sink denial"
-                if($Scenario -eq 'Normal'){Invoke-NicEvidence $true}
+                if($Scenario -eq 'Normal'){
+                    Invoke-NicEvidence $true
+                    foreach($launch in 'UnknownReady','JobFailure','Crash','Resume'){
+                        Invoke-ControlledLaunch $proxy $sink $launch
+                    }
+                }
             }finally{$sink.Stop()}
         }
         if($Scenario -eq 'Crash'){$proxy.Kill()}else{Send-ProxyCommand $proxy stop}
@@ -258,6 +346,15 @@ switch($Phase){
     Baseline {
         Invoke-LabWriter absent
         Confirm-Delivery $false
+        $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,38113)
+        try {
+            $listener.ExclusiveAddressUse=$true
+            $listener.Start()
+            Invoke-ClientProbe Control 4 38113 local 0
+            $peer=$listener.AcceptTcpClient()
+            $peer.Dispose()
+            Invoke-ControlledLaunch $null $listener UnknownCoverage
+        }finally{$listener.Stop()}
     }
     Apply {
         Invoke-LabWriter absent

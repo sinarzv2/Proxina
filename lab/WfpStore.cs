@@ -17,17 +17,41 @@ using System.Security.Cryptography;
 [assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 #if CLIENT
-// The two lab clients have distinct image paths and can only dial loopback.
+// Constrain probes to the local fixture and two link-local neighbors on the
+// isolated lab NIC. Off-machine TCP needs only a SYN, never a remote service.
 class Client {
     static int Main(string[] args) {
-        if (args.Length != 2 || (args[0] != "4" && args[0] != "6")) return 2;
-        var ip = args[0] == "4" ? IPAddress.Loopback : IPAddress.IPv6Loopback;
-        using (var c = new TcpClient(ip.AddressFamily)) {
-            try { c.Connect(ip, int.Parse(args[1])); }
-            catch (SocketException e) { return e.ErrorCode; }
-            c.GetStream().WriteByte(42);
-            return 0;
-        }
+        if(args.Length<2 || args.Length>3 || (args[0]!="4" && args[0]!="6"))return 2;
+        bool v4=args[0]=="4";
+        int port=int.Parse(args[1]);
+        var ip=v4 ? IPAddress.Loopback : IPAddress.IPv6Loopback;
+        string mode=args.Length==3 ? args[2] : "local";
+        if(mode=="tcp" || mode=="udp") {
+            if(port<38140 || port>38179 || Environment.MachineName!="PX-WFP12" ||
+                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PROXINA_RUN")))return 2;
+            ip=IPAddress.Parse(v4 ? "169.254.213.77" : "fe80::1377");
+            if(!v4)ip.ScopeId=int.Parse(Environment.GetEnvironmentVariable("PX_NIC"));
+        } else if(mode=="alias")ip=IPAddress.Parse("127.0.0.2");
+        else if(mode!="local" && mode!="datagram")return 2;
+        try {
+            if(mode=="udp" || mode=="datagram"){
+                using(var udp=new UdpClient(ip.AddressFamily)){
+                    udp.Connect(ip,port);
+                    return udp.Send(new byte[]{42},1)==1 ? 0 : 1;
+                }
+            }
+            using(var c=new TcpClient(ip.AddressFamily)){
+                if(mode=="tcp"){
+                    var result=c.BeginConnect(ip,port,null,null);
+                    if(!result.AsyncWaitHandle.WaitOne(650))return 3;
+                    c.EndConnect(result);
+                    return 4; // An unexpected real listener invalidates the run.
+                }
+                c.Connect(ip,port);
+                c.GetStream().WriteByte(42);
+                return 0;
+            }
+        } catch(SocketException e){return e.ErrorCode;}
     }
 }
 #else
@@ -105,9 +129,9 @@ sealed class WfpStore : IFilterStore, IDisposable {
         Require(Marshal.SizeOf(typeof(Filter))==200 && Marshal.SizeOf(typeof(Condition))==40 &&
                 Marshal.SizeOf(typeof(Provider))==64 && Marshal.SizeOf(typeof(Sub))==72);
     }
-    void Open() {
+    void Open(IntPtr session) {
         Guard();
-        Check(FwpmEngineOpen0(IntPtr.Zero,10,IntPtr.Zero,IntPtr.Zero,out engine));
+        Check(FwpmEngineOpen0(IntPtr.Zero,10,IntPtr.Zero,session,out engine));
         Check(FwpmGetAppIdFromFileName0(Target,out app));
         Require(Read<Blob>(app).Size>0);
         owner=Marshal.AllocHGlobal(16);
@@ -172,8 +196,101 @@ sealed class WfpStore : IFilterStore, IDisposable {
         Require(active && i>=0 && Owned(i));
         Check(FwpmFilterDeleteByKey0(engine,ref key));
     }
+    // The persistent denial remains installed throughout. Only the socket
+    // owner can hold this short-lived dynamic WFP session.
+    [StructLayout(LayoutKind.Sequential)] struct Session {
+        public Guid Key; public Display Display; public uint Flags,Timeout,Pid;
+        public IntPtr Sid,Username; public int Kernel;
+    }
+    const int Port=38113;
+    static Condition Equal(string key,uint type,int value) {
+        return new Condition{Key=new Guid(key),Value=new Value{Type=type,Pointer=new IntPtr(value)}};
+    }
+    void OpenLease() {
+        var mem=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Session)));
+        try{
+            Marshal.StructureToPtr(new Session{Flags=1,Timeout=4000},mem,false);
+            Open(mem);
+        } finally {Marshal.FreeHGlobal(mem);}
+        label=Marshal.StringToHGlobalUni("Proxina lab lease "+Pins.Run);
+    }
+    void Grant(TcpListener listener,bool injectFailure) {
+        Guid key=new Guid(Environment.GetEnvironmentVariable("PX_LEASE"));
+        Require(key!=Guid.Empty && key!=ProviderId && key!=SubId && !Keys.Contains(key));
+        // WFP uses host order for the IPv4 address and remote port.
+        var rules=new[]{
+            Read<Condition>(condition),
+            Equal("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7",1,6),
+            Equal("b235ae9a-1d64-49b8-a44c-5ff3d9095045",3,0x7f000001),
+            Equal("c35a604d-d22b-4e1a-91b4-68f674ee674b",2,Port)
+        };
+        var array=Marshal.AllocHGlobal(40*rules.Length);
+        try {
+            Begin();
+            Require(Owned(0) && Owned(1));
+            for(int i=0;i<rules.Length;i++)
+                Marshal.StructureToPtr(rules[i],IntPtr.Add(array,i*40),false);
+            var f=new Filter{Key=key,Display=Title,Owner=owner,Layer=Layers[0],SubLayer=SubId,
+                Weight=new Value{Type=1,Pointer=new IntPtr(15)},Count=4,Conditions=array,Action=0x1002};
+            ulong runtime;
+            Check(FwpmFilterAdd0(engine,ref f,IntPtr.Zero,out runtime));
+            if(injectFailure){
+                // Duplicate key must fail. Abort even if BFE unexpectedly accepts it.
+                uint duplicate=FwpmFilterAdd0(engine,ref f,IntPtr.Zero,out runtime);
+                if(duplicate!=0x80320009)throw new InvalidOperationException("Duplicate result: "+duplicate.ToString("X8"));
+                Abort();
+                return;
+            }
+            Require(listener.Server.IsBound && listener.Server.ExclusiveAddressUse &&
+                listener.LocalEndpoint.Equals(new IPEndPoint(IPAddress.Loopback,Port)));
+            Commit();
+        } catch { Abort(); throw; }
+        finally { Marshal.FreeHGlobal(array); }
+    }
+    static string Command() {
+        var line=System.Threading.Tasks.Task.Run(()=>Console.ReadLine());
+        Require(line.Wait(45000) && line.Result!=null);
+        return line.Result.TrimStart('\uFEFF');
+    }
+    void Serve() {
+        var listener=new TcpListener(IPAddress.Loopback,Port);
+        listener.ExclusiveAddressUse=true;
+        listener.Start();
+        try {
+            Console.WriteLine("BOUND");
+            string cmd=Command();
+            if(cmd!="grant" && cmd!="fail")throw new InvalidOperationException("Invalid lease request");
+            OpenLease();
+            Grant(listener,cmd=="fail");
+            Console.WriteLine(cmd=="fail" ? "ABORTED" : "READY");
+            while(true){
+                string action=Command();
+                if(action=="stop")break;
+                Require(action=="relay" && cmd=="grant" && listener.Pending());
+                using(var client=listener.AcceptTcpClient()){
+                    client.ReceiveTimeout=2000;
+                    int value=client.GetStream().ReadByte();
+                    Require(value==42);
+                    // The proxy double can forward one test byte only to a fixed local sink.
+                    using(var sink=new TcpClient(AddressFamily.InterNetwork)){
+                        sink.Connect(IPAddress.Loopback,38114);
+                        sink.GetStream().WriteByte((byte)value);
+                    }
+                }
+                Console.WriteLine("RELAYED");
+            }
+        } finally {
+            // Close the dynamic session before releasing the exclusive binding.
+            if(engine!=IntPtr.Zero){
+                Check(FwpmEngineClose0(engine));
+                engine=IntPtr.Zero;
+            }
+            listener.Stop();
+        }
+    }
     void Run(string mode) {
-        Open();
+        if(mode=="serve"){Serve();return;}
+        Open(IntPtr.Zero);
         label=Marshal.StringToHGlobalUni("Proxina isolated lab "+Pins.Run);
         if(mode=="verify" || mode=="absent") {
             Require(Owned(0)==(mode=="verify") && Owned(1)==(mode=="verify"));
@@ -206,11 +323,11 @@ sealed class WfpStore : IFilterStore, IDisposable {
     }
     static int Main(string[] args) {
         try {
-            Require(args.Length==1 && new[]{"apply","abort","remove","verify","absent"}.Contains(args[0]));
+            Require(args.Length==1 && new[]{"apply","abort","remove","verify","absent","serve"}.Contains(args[0]));
             Guard();
             using(var store=new WfpStore())store.Run(args[0]);
             return 0;
-        } catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
+        } catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
 #endif

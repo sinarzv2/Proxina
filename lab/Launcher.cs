@@ -9,9 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
-[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-
-static class Launcher
+static partial class Launcher
 {
     const uint CreateSuspended = 0x00000004, ExtendedStartupInfo = 0x00080000;
     const uint ActiveProcessLimit = 0x00000008, KillOnJobClose = 0x00002000;
@@ -115,7 +113,7 @@ static class Launcher
         }
     }
 
-    static ProcessInfo CreateManaged(IntPtr job)
+    static ProcessInfo CreateManaged(IntPtr job, bool route)
     {
         IntPtr size = IntPtr.Zero;
         bool sized = InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
@@ -143,7 +141,7 @@ static class Launcher
             };
             ProcessInfo process;
             // Assign during creation so there is no interval with a live process outside the job.
-            Check(CreateProcess(Image, new StringBuilder("\"" + Image + "\" 4 38113 local"),
+            Check(CreateProcess(Image, new StringBuilder("\"" + Image + "\" 4 38113 " + (route ? "stream" : "local")),
                 IntPtr.Zero, IntPtr.Zero, false, CreateSuspended | ExtendedStartupInfo,
                 IntPtr.Zero, Root, ref startup, out process), "Create suspended process in the job");
             return process;
@@ -163,7 +161,7 @@ static class Launcher
             throw new InvalidOperationException("Missing " + expected);
     }
 
-    static int Run(bool invalidJob)
+    static int Run(bool invalidJob, bool route)
     {
         // Verify before creation. Require fresh listener evidence after the process is assigned.
         ReadGate("Ready " + Pins.Run);
@@ -179,11 +177,12 @@ static class Launcher
             };
             Check(SetInformationJobObject(job, JobExtendedLimits, ref limits,
                 (uint)Marshal.SizeOf(typeof(ExtendedLimits))), "Set job limits");
-            process = CreateManaged(invalidJob ? new IntPtr(-1) : job);
+            process = CreateManaged(invalidJob ? new IntPtr(-1) : job, route);
             bool member;
             Check(IsProcessInJob(process.Process, job, out member), "IsProcessInJob");
             if (!member || invalidJob) throw new InvalidOperationException("Unexpected startup job membership");
             Console.WriteLine("SUSPENDED " + process.ProcessId);
+            if (route) return RunRoute(ref job, process);
             ReadGate("Resume " + Pins.Run);
             VerifyCoverage();
             if (ResumeThread(process.Thread) != 1)
@@ -196,7 +195,7 @@ static class Launcher
         }
         finally
         {
-            CloseHandle(job);
+            if (job != IntPtr.Zero) CloseHandle(job);
             if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
             if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
         }
@@ -210,9 +209,14 @@ static class Launcher
                 Environment.GetEnvironmentVariable("PROXINA_RUN") != Pins.Run ||
                 !AppDomain.CurrentDomain.BaseDirectory.Equals(Root, StringComparison.OrdinalIgnoreCase) ||
                 !Console.IsInputRedirected || args.Length != 1 ||
-                (args[0] != "run" && args[0] != "reject-job"))
+                (args[0] != "run" && args[0] != "reject-job" && args[0] != "route" && args[0] != "test-route-monitor"))
                 throw new InvalidOperationException("Require the isolated launch fixture");
-            return Run(args[0] == "reject-job");
+            if (args[0] == "test-route-monitor")
+            {
+                RouteMonitor.SelfTest();
+                return 0;
+            }
+            return Run(args[0] == "reject-job", args[0] == "route");
         }
         catch (Exception error)
         {

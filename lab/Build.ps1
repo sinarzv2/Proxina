@@ -25,6 +25,6 @@ static class Pins {
 "@ | Set-Content "$root\Pins.cs" -Encoding ASCII
 $result=& $compiler @common /target:exe /define:LAB /r:System.Management.dll "/out:$root\Store.exe" "$PSScriptRoot\WfpStore.cs" "$root\Pins.cs" "$PSScriptRoot\..\FilterPlan.cs" "$PSScriptRoot\..\FilterTransaction.cs"
 if($LASTEXITCODE){throw "Writer build failed $result"}
-$result=& $compiler @common /target:exe /define:LAB "/out:$root\Launcher.exe" "$PSScriptRoot\Launcher.cs" "$root\Pins.cs"
+$result=& $compiler @common /target:exe /main:Launcher /define:LAB /r:System.Management.dll "/out:$root\Launcher.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Monitor.cs" "$PSScriptRoot\WfpStore.cs" "$root\Pins.cs" "$PSScriptRoot\..\FilterPlan.cs" "$PSScriptRoot\..\FilterTransaction.cs"
 if($LASTEXITCODE){throw "Launcher build failed $result"}
 Get-FileHash "$root\Store.exe","$root\Managed.exe","$root\Control.exe","$root\Launcher.exe"|Select-Object Path,Hash

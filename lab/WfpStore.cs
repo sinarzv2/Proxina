@@ -32,7 +32,10 @@ class Client {
             ip=IPAddress.Parse(v4 ? "169.254.213.77" : "fe80::1377");
             if(!v4)ip.ScopeId=int.Parse(Environment.GetEnvironmentVariable("PX_NIC"));
         } else if(mode=="alias")ip=IPAddress.Parse("127.0.0.2");
-        else if(mode!="local" && mode!="datagram")return 2;
+        else if(mode=="stream"){
+            if(!v4 || port!=38113 || Environment.MachineName!="PX-WFP12" ||
+                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PROXINA_RUN")))return 2;
+        }else if(mode!="local" && mode!="datagram")return 2;
         try {
             if(mode=="udp" || mode=="datagram"){
                 using(var udp=new UdpClient(ip.AddressFamily)){
@@ -48,6 +51,16 @@ class Client {
                     return 4; // An unexpected real listener invalidates the run.
                 }
                 c.Connect(ip,port);
+                if(mode=="stream"){
+                    c.NoDelay=true;
+                    c.SendTimeout=250;
+                    var stream=c.GetStream();
+                    for(int i=0;i<200;i++){
+                        stream.WriteByte((byte)i);
+                        System.Threading.Thread.Sleep(35);
+                    }
+                    return 0;
+                }
                 c.GetStream().WriteByte(42);
                 return 0;
             }
@@ -174,7 +187,8 @@ sealed class WfpStore : IFilterStore, IDisposable {
         Marshal.Copy(b.Data,data,0,data.Length);
         return data;
     }
-    bool Owned(int i) {
+    internal bool HasCoverage() { return Owned(0,false) && Owned(1,false); }
+    bool Owned(int i,bool report=true) {
         IntPtr ptr;
         Guid key=Keys[i];
         uint result=FwpmFilterGetByKey0(engine,ref key,out ptr);
@@ -187,7 +201,7 @@ sealed class WfpStore : IFilterStore, IDisposable {
                 (f.Flags & Persistent)!=0 && f.Conditions!=IntPtr.Zero);
             var c=Read<Condition>(f.Conditions);
             Require(c.Key==App && c.Match==0 && c.Value.Type==BlobType && Bytes(app).SequenceEqual(Bytes(c.Value.Pointer)));
-            Console.WriteLine("Verified {0} {1}",key,f.Id);
+            if(report)Console.WriteLine("Verified {0} {1}",key,f.Id);
             return true;
         } finally { FwpmFreeMemory0(ref ptr); }
     }
@@ -206,7 +220,8 @@ sealed class WfpStore : IFilterStore, IDisposable {
     static Condition Equal(string key,uint type,int value) {
         return new Condition{Key=new Guid(key),Value=new Value{Type=type,Pointer=new IntPtr(value)}};
     }
-    void OpenLease() {
+    internal void OpenLease() {
+        Guard();
         var mem=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Session)));
         try{
             Marshal.StructureToPtr(new Session{Flags=1,Timeout=4000},mem,false);
@@ -214,7 +229,7 @@ sealed class WfpStore : IFilterStore, IDisposable {
         } finally {Marshal.FreeHGlobal(mem);}
         label=Marshal.StringToHGlobalUni("Proxina lab lease "+Pins.Run);
     }
-    void Grant(TcpListener listener,bool injectFailure) {
+    internal void Grant(TcpListener listener,bool injectFailure) {
         Guid key=new Guid(Environment.GetEnvironmentVariable("PX_LEASE"));
         Require(key!=Guid.Empty && key!=ProviderId && key!=SubId && !Keys.Contains(key));
         // WFP uses host order for the IPv4 address and remote port.
@@ -246,6 +261,11 @@ sealed class WfpStore : IFilterStore, IDisposable {
             Commit();
         } catch { Abort(); throw; }
         finally { Marshal.FreeHGlobal(array); }
+    }
+    internal void CloseLease() {
+        if(engine==IntPtr.Zero)return;
+        Check(FwpmEngineClose0(engine));
+        engine=IntPtr.Zero;
     }
     static string Command() {
         var line=System.Threading.Tasks.Task.Run(()=>Console.ReadLine());
@@ -281,10 +301,7 @@ sealed class WfpStore : IFilterStore, IDisposable {
             }
         } finally {
             // Close the dynamic session before releasing the exclusive binding.
-            if(engine!=IntPtr.Zero){
-                Check(FwpmEngineClose0(engine));
-                engine=IntPtr.Zero;
-            }
+            CloseLease();
             listener.Stop();
         }
     }

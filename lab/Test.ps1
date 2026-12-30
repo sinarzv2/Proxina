@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Run,
-    [ValidateSet('Guard','Baseline','Apply','Verify','Rollback','Lease','Capture')][string]$Phase='Guard'
+    [ValidateSet('Guard','Baseline','Apply','Verify','Rollback','Lease','Capture','Monitor')][string]$Phase='Guard'
 )
 $ErrorActionPreference='Stop'
 if(!$PSSenderInfo -or $env:COMPUTERNAME -ne 'PX-WFP12' -or $Run -cnotmatch '^[0-9a-f]{32}$'){
@@ -331,7 +331,128 @@ function Invoke-LeaseScenario([string]$Scenario) {
     Invoke-LabWriter verify
     Write-Output "PASS $Scenario fail-closed"
 }
+function Invoke-RouteScenario([string]$Scenario) {
+    $start=[Diagnostics.ProcessStartInfo]::new("$root\Launcher.exe",'route')
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardInput=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $sink=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,38114)
+    $sink.ExclusiveAddressUse=$true
+    $controller=$null
+    $child=$null
+    $peer=$null
+    try {
+        $sink.Start()
+        $accept=$sink.AcceptTcpClientAsync()
+        $controller=[Diagnostics.Process]::Start($start)
+        Send-ProxyCommand $controller "Ready $Run"
+        $line=$controller.StandardOutput.ReadLineAsync()
+        if(!$line.Wait(9000) -or $line.Result -notmatch '^SUSPENDED (\d+)$'){
+            throw 'Route client was not created suspended'
+        }
+        $child=[Diagnostics.Process]::GetProcessById([int]$Matches[1])
+        if(!$child.Handle -or $child.HasExited){throw 'Route client already exited'}
+        $bound=$false
+        for($i=0;$i -lt 4;$i++){
+            $line=$controller.StandardOutput.ReadLineAsync()
+            if(!$line.Wait(9000)){break}
+            if($line.Result -eq 'ROUTE-BOUND'){$bound=$true;break}
+            if($line.Result -notlike 'Verified *'){break}
+        }
+        if(!$bound -or $accept.IsCompleted){throw 'Expected empty receiver before route admission'}
+        $sample=[Diagnostics.Stopwatch]::GetTimestamp()
+        if($Scenario -eq 'Stale'){
+            Send-ProxyCommand $controller "sample synthetic-exit $($sample-[Diagnostics.Stopwatch]::Frequency)"
+            if(!$controller.WaitForExit(7000) -or $controller.ExitCode -ne 1 -or
+                $controller.StandardError.ReadToEnd().Trim() -ne 'Route admission rejected: invalid-sample' -or
+                !$child.WaitForExit(1000) -or $accept.IsCompleted){
+                throw 'Stale sample failed to block launch before first request'
+            }
+            Confirm-Substitute
+            Invoke-LabWriter verify
+            Write-Output 'PASS stale route rejected before first request and suspended job removed'
+            return
+        }
+        Send-ProxyCommand $controller "sample synthetic-exit $sample"
+        if(!$accept.Wait(2000)){throw 'Missing first route connection'}
+        $peer=$accept.Result
+        $peer.ReceiveTimeout=2500
+        $stream=$peer.GetStream()
+        if($stream.ReadByte() -ne 0 -or $stream.ReadByte() -ne 1){throw 'Missing ordered stream baseline'}
+        $trigger=[Diagnostics.Stopwatch]::GetTimestamp()
+        $expected=switch($Scenario){
+            Network { Send-ProxyCommand $controller network-change; 'network-changed' }
+            Listener { Send-ProxyCommand $controller listener-loss; 'listener-lost' }
+            Exit { Send-ProxyCommand $controller "sample other-exit $trigger"; 'exit-changed' }
+            Failure { Send-ProxyCommand $controller failed; 'check-failed' }
+            Race { Send-ProxyCommand $controller race; 'network-changed','listener-lost','exit-changed','check-failed' }
+            Expiry { $trigger=$sample+[long]([Diagnostics.Stopwatch]::Frequency); 'sample-expired' }
+        }
+        $sequence=2
+        $lastDelivery=$trigger
+        while(($value=$stream.ReadByte()) -ne -1){
+            if($value -ne $sequence++){throw 'Unexpected stream sequence'}
+            $lastDelivery=[Diagnostics.Stopwatch]::GetTimestamp()
+        }
+        $eof=[Diagnostics.Stopwatch]::GetTimestamp()
+        if(!$controller.WaitForExit(7000) -or $controller.ExitCode -ne 0 -or !$child.WaitForExit(1000)){
+            throw 'Route revocation did not complete'
+        }
+        $result=$controller.StandardOutput.ReadToEnd().Trim()
+        if($result -notmatch '^REVOKED (\S+) (\d+) (\d+)$' -or $Matches[1] -notin $expected){
+            throw "Unexpected revocation result for $Scenario ($result)"
+        }
+        $detected=[long]$Matches[2]
+        $stopped=[long]$Matches[3]
+        if($detected -lt $trigger -or $stopped -lt $detected -or $lastDelivery -gt $stopped){
+            throw 'Delivery continued after teardown or timing evidence was invalid'
+        }
+        # A receiver sees any bytes already queued to its TCP connection. The
+        # measured sampling gap is not a bound for unobserved, transient changes.
+        $ms=1000.0/[Diagnostics.Stopwatch]::Frequency
+        Write-Output ('TIMING {0} detection {1:F2} ms, job stopped {2:F2} ms, receiver EOF {3:F2} ms from trigger' -f
+            $Scenario,(($detected-$trigger)*$ms),(($stopped-$trigger)*$ms),(($eof-$trigger)*$ms))
+        Start-Sleep -Milliseconds 250
+        if($sink.Pending() -or (Get-CimInstance Win32_Process -Filter "Name='Managed.exe'" |
+            Where-Object ExecutablePath -eq "$root\Managed.exe")){
+            throw 'Unexpected route relaunch or receiver connection'
+        }
+    } finally {
+        if($controller){
+            if(!$controller.HasExited){$controller.Kill();$controller.WaitForExit(5000)|Out-Null}
+            $controller.Dispose()
+        }
+        if($child){$child.Dispose()}
+        if($peer){$peer.Dispose()}
+        $sink.Stop()
+    }
+    Confirm-Substitute
+    Invoke-LabWriter verify
+    Write-Output "PASS route $Scenario persistent denial, stream closed and no relaunch"
+}
 switch($Phase){
+    Monitor {
+        $env:PX_LEASE=([guid]$pins.Lease).ToString()
+        $null | & "$root\Launcher.exe" test-route-monitor
+        if($LASTEXITCODE){throw 'Route monitor self-test failed'}
+        Invoke-LabWriter verify
+        Confirm-Substitute
+        $control=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 180' -WindowStyle Hidden -PassThru
+        try {
+            foreach($case in 'Stale','Network','Listener','Exit','Failure','Expiry','Race'){
+                Invoke-RouteScenario $case
+                if($control.HasExited){throw 'Unrelated control process exited'}
+            }
+            Write-Output 'PASS route unrelated process survived all revocations'
+            Write-Output 'Sampling configuration: 1000 ms sample lifetime, 25 ms polling, 100 ms coverage recheck target'
+        } finally {
+            if(!$control.HasExited){$control.Kill();$control.WaitForExit()}
+            $control.Dispose()
+        }
+        Confirm-Delivery $true
+    }
     Capture {
         Invoke-LabWriter absent
         Invoke-NicEvidence $false

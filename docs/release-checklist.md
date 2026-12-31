@@ -30,12 +30,12 @@ Each OS and tree cell is an independent result with **Observed / Artifact / Verd
 
 ## Step 15 prerequisite evidence
 
-Reviewed [`lab/Monitor.cs`](../lab/Monitor.cs), [`lab/Launcher.cs`](../lab/Launcher.cs), [`lab/Test.ps1`](../lab/Test.ps1), and the accepted step 15 changes at `261ad37589393a5421b6bbe871e50c8104135010`. The local evidence directory is `D:/ProxinaLab/Evidence/Route-72f91caf41a2484ea4da1343fb3e2209`. The files named below are relative to that directory.
+Reviewed [`lab/Monitor.cs`](../lab/Monitor.cs), [`lab/Launcher.cs`](../lab/Launcher.cs), [`lab/Test.ps1`](../lab/Test.ps1), and the accepted step 15 changes at `261ad37589393a5421b6bbe871e50c8104135010`. The artifacts below are retained privately under the final VM run ID `Route-7fdd31bb8f6d49a98f145262f4c28021`.
 
 | Expected result for the synthetic VM fixture | Observed result | Artifact | Verdict |
 | --- | --- | --- | --- |
-| Reject stale admission and close the stream and managed job on network signal, listener loss, exit change, failed check, sample expiry or simultaneous signals. Keep direct denial, avoid automatic relaunch and leave the control process alive. | All six cases passed. Detection took 13.14–35.48 ms, receiver EOF 15.78–39.94 ms, and job stop 19.79–44.14 ms from trigger. The unrelated process survived all revocations. | `Monitor.txt`, `resume.log` | Pass (LAB fixture) |
-| Remove owned filters and recover synthetic IPv4 and IPv6 connectivity. | Owned filter absence was verified. The managed fixture and control both delivered over IPv4 and IPv6 after cleanup. The VM powered off and offline preflight passed. | `Rollback.txt`, `resume.log` | Pass (LAB fixture) |
+| Reject stale admission and close the stream and managed job on network signal, listener loss, exit change, failed check, sample expiry or simultaneous signals. Keep direct denial, avoid automatic relaunch and leave the control process alive. | A stale sample blocked the first request and the suspended job was removed. All six active-stream cases passed. Detection took 3.20–35.15 ms, receiver EOF 5.29–39.07 ms, and job stop 9.05–42.86 ms from trigger. The unrelated process survived all revocations. | `Monitor.txt`, `run.log` | Pass (LAB fixture) |
+| Remove owned filters and recover synthetic IPv4 and IPv6 connectivity. | Owned filter absence was verified. The managed fixture and control both delivered over IPv4 and IPv6 after cleanup. The VM powered off and its startup memory was restored to 4 GiB. | `Rollback.txt`, `run.log` | Pass (LAB fixture) |
 
 The monitor used a 1,000 ms synthetic sample lifetime, 25 ms polling and a 100 ms coverage recheck target. A brief change between samples can go unseen. The measurements cover synthetic inputs and traffic from a single managed fixture. The release matrix requires its own Desktop and CLI observations, including real Windows suspend/resume and route transitions inside the isolated lab.
 

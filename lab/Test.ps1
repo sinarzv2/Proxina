@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Run,
-    [ValidateSet('Guard','Baseline','Apply','Verify','Rollback','Lease','Capture','Monitor')][string]$Phase='Guard'
+    [ValidateSet('Guard','Baseline','Apply','Verify','Rollback','Lease','Capture','Monitor','BrowserAdmission')][string]$Phase='Guard'
 )
 $ErrorActionPreference='Stop'
 if(!$PSSenderInfo -or $env:COMPUTERNAME -ne 'PX-WFP12' -or $Run -cnotmatch '^[0-9a-f]{32}$'){
@@ -433,6 +433,10 @@ function Invoke-RouteScenario([string]$Scenario) {
     Write-Output "PASS route $Scenario persistent denial, stream closed and no relaunch"
 }
 switch($Phase){
+    BrowserAdmission {
+        $null | & "$root\BrowserAdmission.exe"
+        if($LASTEXITCODE){throw 'Browser admission decision fixtures failed'}
+    }
     Monitor {
         $env:PX_LEASE=([guid]$pins.Lease).ToString()
         $null | & "$root\Launcher.exe" test-route-monitor

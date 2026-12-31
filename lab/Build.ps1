@@ -27,4 +27,6 @@ $result=& $compiler @common /target:exe /define:LAB /r:System.Management.dll "/o
 if($LASTEXITCODE){throw "Writer build failed $result"}
 $result=& $compiler @common /target:exe /main:Launcher /define:LAB /r:System.Management.dll "/out:$root\Launcher.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Monitor.cs" "$PSScriptRoot\WfpStore.cs" "$root\Pins.cs" "$PSScriptRoot\..\FilterPlan.cs" "$PSScriptRoot\..\FilterTransaction.cs"
 if($LASTEXITCODE){throw "Launcher build failed $result"}
-Get-FileHash "$root\Store.exe","$root\Managed.exe","$root\Control.exe","$root\Launcher.exe"|Select-Object Path,Hash
+$result=& $compiler @common /target:exe /main:BrowserAdmissionTests /define:LAB /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll "/out:$root\BrowserAdmission.exe" "$PSScriptRoot\BrowserAdmission.cs" "$PSScriptRoot\..\Setup.cs" "$PSScriptRoot\..\Proxina.cs" "$PSScriptRoot\..\FilterPlan.cs" "$PSScriptRoot\..\FilterTransaction.cs"
+if($LASTEXITCODE){throw "Browser admission build failed $result"}
+Get-FileHash "$root\Store.exe","$root\Managed.exe","$root\Control.exe","$root\Launcher.exe","$root\BrowserAdmission.exe"|Select-Object Path,Hash

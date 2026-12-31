@@ -1,0 +1,55 @@
+# Desktop and CLI protection release checklist
+
+**Protection release blocked.** Windows 10 and Windows 11 x64 each require separate evidence for the Claude desktop and Claude Code CLI process trees. Proxina 2.0 currently ships routing synchronization. The native enforcement and managed launcher exercised in step 15 are LAB components. See the [protection contract](../ROADMAP.md#protection-contract), [build guide](../BUILD.md), and [step 16 scope](../prompts/16.md).
+
+## Test setup and evidence
+
+- Use an authorized disposable Windows x64 VM with a verified snapshot after the step 11 review. Follow the [VM-only preflight](wfp-review.md#vm-only-preflight) for each run. Use synthetic profiles, a mock sign-in flow, synthetic process fixtures and isolated proxy, resolver and receiver endpoints. Keep host networking untouched and real accounts, subscriptions, personal profiles and live protected services out of the tests.
+- Record the exact Windows edition and build, VM and checkpoint IDs, candidate revision and binary hashes, fixture versions, and active policy generation and owned filter keys. Record the denied exit (IR) and approved path as synthetic classifications. Exercise both a working approved path and failures with receiver-side observations of initial requests, active streams and retries. Use working positive controls for each path and address family and an unrelated process with its own baseline.
+- Inventory each tree before running its trials. For Desktop, map the main image, renderer, network and update helpers, and any existing instance or broker that can dispatch traffic. For CLI, map the entry script or shim, interpreter/runtime, subprocesses and tool workers, and any existing shell or broker that can dispatch traffic. Record exact image paths, ownership, launch entry points, PIDs and parent PIDs, child/broker dispatch, and receiver attribution. Include immediate dispatch by an unregistered or detached helper. Where an image is shared, verify unrelated sessions preserve their baseline.
+- Retain timestamped launcher, process, WFP, proxy and receiver artifacts per trial. For DNS include resolver captures. For transitions correlate injection, last delivery, revocation and tree exit. Record every attempted path and any unobservable interval. A working control is required to interpret absence of traffic.
+
+## Release matrix
+
+Each OS and tree cell is an independent result with **Observed / Artifact / Verdict** fields. `— / — / Pending` means the required observation and artifact are missing. Record one result per exact supported build and variant when more than one applies. The artifact requirements in the third column are planned.
+
+| Trial | Expected result | Required artifact | Win 10 x64 Desktop | Win 10 x64 CLI | Win 11 x64 Desktop | Win 11 x64 CLI |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sign-in | Synthetic auth starts through the approved path only after admission. Requests from the root and all auth helpers, including a callback or broker where used, stay on that path. With unknown or denied exit evidence, first dispatch and retries cannot reach the receiver. | Auth and callback trace, per-process traffic, receiver capture | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Disconnect | Interrupt the proxy or link during a stream. Admission closes, managed flows and the managed tree stop, direct denial remains, and reconnect attempts require a fresh explicit launch with validated evidence. | Event timeline, numbered stream and retry capture, process exits and WFP state | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Suspend and resume | Suspend during a stream and wake onto the same and a changed network in separate trials. Cached evidence cannot authorize the first resumed request, background helper, or retry. Fresh validation precedes new dispatch. | Guest power events, capture across suspend and wake, sample age and admission trace | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Server change | Switch endpoints during active traffic, including approved-to-denied and approved-to-approved changes. Close admission and revoke the old flows on change. New traffic requires fresh validation of the new path. | Route and server timeline, synthetic exit evidence, old and new receiver captures | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Shared DNS | Resolve unique uncached fixture names from the root and helpers. Managed lookups use the approved path. During proxy loss, managed lookups cannot escape through the Windows DNS Client or a helper resolver. Unrelated lookups still work. | Uncached query IDs, resolver and receiver captures, unrelated lookup control | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| IPv6 | Verify native IPv6 and IPv4-mapped IPv6 for each tree. Direct attempts are denied, and any supported proxy path stays on the approved tuple. Exercise dual stack and retry across families. | Per-family receiver captures, positive controls, WFP decisions and effective filter IDs | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| QUIC | Attempt direct UDP/443 over IPv4 and IPv6 from the root and network-capable helpers. No datagram reaches the receiver. Any TCP fallback stays on the approved proxy path. | UDP/TCP captures, per-family datagram positive control and WFP decisions | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Independent launch | Exercise regular shortcuts, direct execution and existing-instance handoff for Desktop. Exercise installed shims, direct commands and existing shells for CLI. Independent entry points enforce admission before dispatch or block protected sends, including immediate sends by detached helpers. Unrelated sessions remain available. | Entry-point and helper inventory, process tree trace and first-attempt receiver capture | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Upgrade | Upgrade a known-good synthetic install during active use and test interrupted upgrade. Verify changed image identities and policy before enabling dispatch. No transition exposes an active flow or a new helper, and the committed policy is coherent after retry. | Old and new hashes and image IDs, installer trace, policy snapshots and continuous receiver capture | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Removal | Stop managed dispatch and flows before removing owned policy. Verify owned filter cleanup and preserve foreign policy and unrelated activity. Check startup shortcut and watcher removal and both profile choices offered by Setup. Measure through removal, with any later unmanaged use outside the protection claim. | Removal trace, before and after policy and profile inventory, receiver and unrelated control captures | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Controller failure | Terminate the controller during startup, during active traffic and around policy commit. Dispatch remains closed or is revoked, the managed tree stops, persistent denial remains, and restart requires verified policy and fresh path evidence. | Crash and restart timeline, store reconciliation, stream and retry captures, unrelated control | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+| Rollback | With dispatch closed, recover via verified owned-key cleanup or offline checkpoint restore. Confirm no protected delivery during the protected interval, validate the known-good configuration and foreign policy, and verify unrelated connectivity. | External owned-key inventory, console recovery and checkpoint logs, before and after WFP state, receiver controls | — / — / Pending | — / — / Pending | — / — / Pending | — / — / Pending |
+
+## Step 15 prerequisite evidence
+
+Reviewed [`lab/Monitor.cs`](../lab/Monitor.cs), [`lab/Launcher.cs`](../lab/Launcher.cs), [`lab/Test.ps1`](../lab/Test.ps1), and the accepted step 15 changes at `261ad37589393a5421b6bbe871e50c8104135010`. The local evidence directory is `D:/ProxinaLab/Evidence/Route-72f91caf41a2484ea4da1343fb3e2209`. The files named below are relative to that directory.
+
+| Expected result for the synthetic VM fixture | Observed result | Artifact | Verdict |
+| --- | --- | --- | --- |
+| Reject stale admission and close the stream and managed job on network signal, listener loss, exit change, failed check, sample expiry or simultaneous signals. Keep direct denial, avoid automatic relaunch and leave the control process alive. | All six cases passed. Detection took 13.14–35.48 ms, receiver EOF 15.78–39.94 ms, and job stop 19.79–44.14 ms from trigger. The unrelated process survived all revocations. | `Monitor.txt`, `resume.log` | Pass (LAB fixture) |
+| Remove owned filters and recover synthetic IPv4 and IPv6 connectivity. | Owned filter absence was verified. The managed fixture and control both delivered over IPv4 and IPv6 after cleanup. The VM powered off and offline preflight passed. | `Rollback.txt`, `resume.log` | Pass (LAB fixture) |
+
+The monitor used a 1,000 ms synthetic sample lifetime, 25 ms polling and a 100 ms coverage recheck target. A brief change between samples can go unseen. The measurements cover synthetic inputs and traffic from a single managed fixture. The release matrix requires its own Desktop and CLI observations, including real Windows suspend/resume and route transitions inside the isolated lab.
+
+## Review and recovery sign-off
+
+| Record | Current entry |
+| --- | --- |
+| Candidate revision and installer SHA-256 | Pending |
+| Windows 10 and Windows 11 build and checkpoint inventories | Pending |
+| Desktop reviewer, date and signed evidence index for both OS builds | Pending |
+| CLI reviewer, date and signed evidence index for both OS builds | Pending |
+| Recovery reviewer, date, offline console access and recovery evidence for each VM baseline | Pending |
+| Overall protection release decision | Blocked pending matrix evidence and sign-off |
+
+Keep checkpoint identities, known-good configuration backups and the owned-key inventory outside the guest. Close managed dispatch and stop the managed tree before recovery. If the store is reachable and ownership is verified, remove only the recorded owned keys and verify foreign policy and unrelated connectivity. Otherwise restore the verified checkpoint from the host while the guest is isolated. Record the restore outcome, clean WFP inventory and positive controls before further trials. Follow the [offline recovery procedure](wfp-review.md#offline-recovery).
+
+Record **Pass** only when observations and artifacts satisfy the expected result for that OS and tree. Record **Fail** for a measured violation and **Pending** for missing, skipped or inconclusive evidence. Any protected request that escapes to a prohibited or unverified path blocks release. Every required trial and recovery review must pass before the protection release can be approved.
